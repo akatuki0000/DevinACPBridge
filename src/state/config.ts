@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Cert, Policy } from '../core/types.ts';
 
 export type DabConfig = {
-  policy: Policy; allowFirstPrompt: boolean; allowHook: boolean; deliveryOwner: 'dab' | 'external';
+  policy: Policy; allowFirstPrompt: boolean; allowHook: boolean; allowMessageRevert: boolean; deliveryOwner: 'dab' | 'external';
   maxProfileBytes: number; ledgerDir: string; agent: { exe: string; args: string[]; sha256?: string; rehashEveryStart: boolean };
 };
 // NOT under %LOCALAPPDATA%/%APPDATA%: the Claude desktop app (and other packaged apps) see a private copy of those folders, so a daemon started elsewhere would not find it.
@@ -20,6 +20,7 @@ export function loadConfig(path: string | undefined): DabConfig {
     policy: raw.policy ?? 'AUTO',
     allowFirstPrompt: raw.allowFirstPrompt === true,       // consent must be explicit; default OFF
     allowHook: false,                                      // hook route is out of Gate C scope: always off
+    allowMessageRevert: raw.allowMessageRevert === true,   // opt-in: relies on an undocumented Devin extension
     deliveryOwner: raw.deliveryOwner ?? 'dab',
     maxProfileBytes: Number.isInteger(raw.maxProfileBytes) ? raw.maxProfileBytes : 64 * 1024,
     ledgerDir: raw.ledgerDir ?? defaultLedgerDir(),

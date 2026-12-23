@@ -9,6 +9,7 @@ import { runAcpProvider, type AcpTransformer } from '@getpaseo/plugin/server/acp
 
 import { materialize } from './server/materialize.ts';
 import { mainConfig, reviewConfig } from './server/status.ts';
+import { createRevertSupport } from './server/revert.ts';
 import { createController } from './server/controller.ts';
 import { statusRpc, updateRpc } from './shared/dab.ts';
 
@@ -37,14 +38,15 @@ export default function contribute(server: PluginServerContext) {
   const main = mainConfig(state);
   const configArgs: string[] = [process.env.DAB_CONFIG ? '--config' : '--config-if-exists', main];   // first-time setup creates the file after this point
   const review = reviewConfig(state);
-  server.registerProvider(runAcpProvider({
+  const revert = createRevertSupport();
+  server.registerProvider(revert.wrap(runAcpProvider({
     id: DAB_PROVIDER_ID,
     label: 'Devin (DAB)',
     description: 'Devin CLI via Devin ACP Bridge (profile delivery)',
     command: ['node', runtime.runTs, ...configArgs],   // the agent (agent.exe in dab.json, default `devin`) is resolved and hash-checked by the proxy
-    transformers: [dabTransformer],
+    transformers: [dabTransformer, revert.transformer],
     acpOptions,
-  }));
+  })));
   if (existsSync(review)) {
     server.registerProvider(runAcpProvider({
       id: DAB_REVIEW_PROVIDER_ID,

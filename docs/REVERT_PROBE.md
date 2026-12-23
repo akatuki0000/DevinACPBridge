@@ -1,0 +1,41 @@
+# Devin の ACP 独自拡張（巻き戻し・分岐）の実測
+
+実測日: 2026-12-23 / Devin `affogato@3000.18.1002` / 新規 session のみ、モデル swe-2-1-medium、`devin acp` を直接起動（Paseo・DAB は経由しない）。
+方針: 非公開の独自拡張を、この用途に限り使う（ユーザー判断 2026-12-23。当初の禁止理由は外部サーバーへの負荷で、本件はローカルの低頻度な操作のため）。
+
+## 有効化
+`initialize` の `clientCapabilities._meta["cognition.ai/revert"] = true` を送ると、agent 側が `cognition.ai/revert`・`revertHistoryRewound`・`revertByUserMessageId` を広告する。
+
+## 実測結果
+| 呼び出し | 引数 | 結果 |
+|---|---|---|
+| `_cognition.ai/revert/listSteps` | `sessionId` | prompt ごとに `stepId`（= `userMessageId`）、`revertTargetNodeId`、`forkTargetNodeId`、`summary` |
+| `…/revert/preview` | `sessionId`, `stepId` | `fileActions`、`irreversibleWarnings`、`conflicts` |
+| `…/revert/forkFromStep` | 同上 | 新しい session ID。指定 step **より前**の会話だけを持つ（`session/load` して確認）。元は変わらない |
+| `…/revert/execute` | 同上 | **同じ session ID のまま**、指定 step 以降が会話から消える。通知 `revert/historyRewound` |
+
+- 既定では編集ツールによる変更も元に戻る。`skipFileUndo: true` で会話だけを戻せる。shell（exec）で作ったファイルは、どちらでも戻らない（preview が `irreversibleWarnings` に出す）。
+- 送信メッセージの ID は Devin が決める。こちらが本文ブロックの `_meta["cognition.ai/clientMessageId"]` に付けた印は、履歴の再送時にそのまま返る（対応付けに使う）。
+
+## 試作（既定で無効）
+`dab.json` の `allowMessageRevert: true` で有効。
+
+- proxy（`src/transport/bridge.ts`）: 対応の申告、印の付与、step ID の通知、`_dab/revert` → `revert/execute` の変換。
+- plugin（`plugin/server/revert.ts`）: `runAcpProvider` の戻り値を包み、`session.revert.conversation` / `both` の広告、`revertToken` の付与、要求の中継（公式の `AcpConfigureContext.request` を使う）。
+- 役割: 役割を含むメッセージまで戻すと台帳を `BOUND` に戻し、次の依頼文で入れ直す。先に台帳へ書くので、途中で落ちても重複するだけで失われない。
+
+隔離 Paseo（0.22.4）＋実 Devin での確認結果:
+
+| 確認 | 結果 |
+|---|---|
+| Paseo の capability | `supportsRewindConversation` / `supportsRewindBoth` が true |
+| 会話のみ | 戻した後、Devin は消した内容を答えられない。ファイルは残る |
+| 会話とファイル | 編集ツールの変更も元に戻る |
+| 最初のメッセージまで | 役割が次の依頼文で入れ直される |
+| daemon 再起動後 | 巻き戻せる |
+
+## 未確認・制約
+- Paseo の画面でのボタン表示と「編集」。
+- 有効化より前に作った session のメッセージ、圧縮後の挙動。
+- ファイルの競合時は Devin が拒否する想定（`force` は使わない）。その場合 Paseo は結果不明として再読み込みを求める。
+- 独自拡張は非公開で、Devin の更新で壊れる可能性がある。`devin-dab-review` は対象外。

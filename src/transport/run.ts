@@ -88,7 +88,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   let ledger: Ledger, certs; try { ledger = new Ledger(cfg.ledgerDir); certs = loadCerts(cfg.ledgerDir); } catch (e) { return fail(`state error: ${(e as Error).message}`); }
   const bridge = new Bridge({
-    policy: cfg.policy, allowFirstPrompt: cfg.allowFirstPrompt, allowHook: cfg.allowHook, deliveryOwner: cfg.deliveryOwner, maxProfileBytes: cfg.maxProfileBytes,
+    policy: cfg.policy, allowFirstPrompt: cfg.allowFirstPrompt, allowHook: cfg.allowHook, allowRevert: cfg.allowMessageRevert, deliveryOwner: cfg.deliveryOwner, maxProfileBytes: cfg.maxProfileBytes,
     certNative: certs['profile_native'] ?? null, hookCert: certs['profile_hook'] ?? null, promptCert: certs['profile_first_prompt'] ?? null,
     identityFrom: (init) => ({ agent: `${init?.agentInfo?.name ?? '?'}@${init?.agentInfo?.version ?? '?'}`, sha: verifiedSha }),   // sha is the verified hash, never a configured value
   }, ledger);
