@@ -22,6 +22,11 @@ function turn(b: Bridge, id: number, step: string) {
   return { o, mark, r };
 }
 const DIGEST = (() => { const l = new Ledger(mkdtempSync(join(tmpdir(), 'dab-rev-'))); const { b } = boot(l); b.fromClient(setup('session/new')); b.fromAgent({ id: 1, result: { sessionId: 's' } }); return l.get('s')!.digest; })();
+/** Answer an execute and the proxy's own check of what is left. */
+function finish(b: Bridge, id: number, left: string[]) {
+  const q = b.fromAgent({ id, result: {} }); assert.equal(q.forward.length, 0, 'success is not reported before the check'); assert.equal(q.reply[0]!.method, '_cognition.ai/revert/listSteps');
+  return b.fromAgent({ id: q.reply[0]!.id, result: { steps: left.map((stepId) => ({ kind: 'prompt', stepId })) } }).forward[0]!;
+}
 const fresh = () => new Ledger(mkdtempSync(join(tmpdir(), 'dab-rev-')));
 
 test('off by default: nothing is declared, marked or accepted', () => {
@@ -43,7 +48,7 @@ test('rewinding past the role re-arms it for the next prompt; rewinding after it
   const l = fresh(); const { b } = boot(l); b.fromClient(setup('session/new')); b.fromAgent({ id: 1, result: { sessionId: 's' } });
   turn(b, 2, 'st1'); turn(b, 3, 'st2');
   const rev = (id: number, stepId: string, scope = 'conversation') => b.fromClient({ id, method: '_dab/revert', params: { stepId, scope } });
-  const a = rev(4, 'st2'); assert.deepEqual(a.forward[0]!.params, { sessionId: 's', stepId: 'st2', skipFileUndo: true }); assert.equal(l.get('s')!.state, 'DELIVERED'); b.fromAgent({ id: 4, result: {} });
+  const a = rev(4, 'st2'); assert.deepEqual(a.forward[0]!.params, { sessionId: 's', stepId: 'st2', skipFileUndo: true }); assert.equal(l.get('s')!.state, 'DELIVERED'); assert.ok(finish(b, 4, ['st1']).result);
   assert.equal(rev(5, 'st1', 'both').forward[0]!.params.skipFileUndo, false); assert.equal(l.get('s')!.state, 'BOUND');
   b.fromAgent({ id: 5, error: { code: -1, message: 'no' } }); assert.equal(l.get('s')!.state, 'BOUND', 'Devin may have rewound before failing');
   assert.match(b.fromClient(prompt(7)).reply.at(-1)!.error!.message, /reload the agent/);           // never continue without the role in this process
@@ -57,7 +62,7 @@ test('replay after a restart: marks and step ids are recovered, including the ro
   const chunk = (text: string, mark: string | null, stepId: string) => b.fromAgent({ method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text, ...(mark ? { _meta: { [MARK]: mark } } : {}) }, _meta: { [MARK]: stepId } } } }).forward;
   const c = chunk('<dab_role_contract>\nR', 'm1', 'st1'); assert.deepEqual(c[0]!.params, { id: 'm1', stepId: 'st1' }); assert.equal(c[1]!.params.update.messageId, 'm1');
   assert.equal(chunk('x', null, 'st2')[1]!.params.update.messageId, 'st2'); b.fromAgent({ id: 1, result: null });
-  b.fromClient({ id: 2, method: '_dab/revert', params: { stepId: 'st2' } }); assert.equal(l.get('s')!.state, 'DELIVERED'); b.fromAgent({ id: 2, result: {} });
+  b.fromClient({ id: 2, method: '_dab/revert', params: { stepId: 'st2' } }); assert.equal(l.get('s')!.state, 'DELIVERED'); finish(b, 2, ['st1']);
   b.fromClient({ id: 3, method: '_dab/revert', params: { stepId: 'st1' } }); assert.equal(l.get('s')!.state, 'BOUND');
 });
 
@@ -106,4 +111,51 @@ test('provider wrapper: a refused prompt or a second message releases the hold',
   const say = (method: string, params: any) => transformer.notification!({ method, params }, { sessionId: 'b' }); const msg = (id: string) => fire({ type: 'timeline.item', sessionId: 'b', item: { type: 'user_message', id, clientMessageId: id, text: id } });
   say('_dab/ready', {}); msg('c1'); say('_dab/prompt', {}); assert.equal(got.length, 1);
   msg('c2'); msg('c3'); say('_dab/prompt', { id: 'm3' }); assert.deepEqual(got.map((e) => [e.item.id, e.item.messageId]), [['c1', undefined], ['c2', undefined], ['c3', 'm3']]);
+});
+
+test('a rewind Devin reports as done is checked against the messages that are left', () => {
+  const run = (left: string[]) => { const { b } = boot(fresh()); b.fromClient(setup('session/new')); b.fromAgent({ id: 1, result: { sessionId: 's' } }); ['a', 'b', 'c'].forEach((s, i) => turn(b, i + 2, s)); b.fromClient({ id: 9, method: '_dab/revert', params: { stepId: 'c' } }); return finish(b, 9, left); };
+  assert.ok(run(['a', 'b']).result); assert.ok(run(['a', 'x', 'b']).result, 'ids we never linked are ignored');
+  for (const bad of [['a', 'b', 'c'], ['a'], ['b', 'a'], []]) assert.match(run(bad).error!.message, /does not match/);
+});
+
+/** A fake adapter under the wrapper: records inputs, lets the test decide when the real close/open happen. */
+async function rig() {
+  const { transformer, wrap } = createRevertSupport(); let fire: (e: any) => void = () => {}; const sent: any[] = [], got: any[] = [];
+  const c = await wrap({ id: 'p', label: 'P', connect: async () => ({ version: 1, capabilities: [], send: async (i: any) => { sent.push(i); }, onEvent: (f: any) => { fire = f; return () => {}; }, close: async () => {} }) } as any).connect({ versions: [1], capabilities: ['session.revert.conversation'] });
+  c.onEvent((e) => got.push(e)); const H = { version: 1, data: 'native' }; const say = (sid: string, m: string, params: any) => transformer.notification!({ method: m, params }, { sessionId: sid });
+  const user = (sid: string, id: string) => { say(sid, '_dab/step', { id, stepId: 'st-' + id }); fire({ type: 'timeline.item', sessionId: sid, item: { type: 'user_message', id: 'i' + id, messageId: id, text: id } }); };
+  const opened = (sid: string, requestId: string) => { fire({ type: 'session.opened', requestId, sessionId: sid, capabilities: ['x'], restoration: 'core', persistence: H, cwd: 'C:/x' }); fire({ type: 'session.config', sessionId: sid, config: { v: 1 } }); fire({ type: 'session.ready', requestId, sessionId: sid }); };
+  say('one', '_dab/ready', {}); user('one', 'a'); user('one', 'b'); user('one', 'c'); opened('one', 'o1');
+  const rewind = async (token = 'st-c') => { await c.send({ type: 'session.revert', requestId: 'r', sessionId: 'one', token, scope: 'conversation' }); fire({ type: 'request.completed', requestId: 'r' }); };
+  const open = () => c.send({ type: 'session.open', requestId: 'o2', sessionId: 'two', config: { cwd: 'C:/x' }, persistence: H, history: 'replay' } as any);
+  const tick = () => new Promise((r) => setTimeout(r, 0)); const since = () => got.splice(0);
+  return { c, fire, sent, got, say, user, opened, rewind, open, tick, since };
+}
+const ask = (id: string) => ({ type: 'session.prompt', sessionId: 'two', prompt: { clientMessageId: id } }) as any;
+
+test('reopen behind the scenes: close and open are answered at once; the real open waits for the real close; queued input keeps its order', async () => {
+  const r = await rig(); await r.rewind(); r.since();
+  await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); assert.deepEqual(r.since().map((e) => e.type), ['session.closed', 'request.completed']);
+  await r.open(); const shown = r.since(); assert.deepEqual(shown.map((e) => e.type), ['session.opened', 'session.config', 'timeline.item', 'timeline.item', 'session.ready']);
+  assert.deepEqual(shown.filter((e) => e.item).map((e) => [e.item.messageId, e.item.revertToken]), [['a', 'st-a'], ['b', 'st-b']]); assert.ok(shown.every((e) => e.sessionId === 'two')); assert.equal(shown[0].requestId, 'o2');
+  await r.c.send(ask('p1')); await r.c.send(ask('p2')); await r.tick(); assert.ok(!r.sent.some((i) => i.type === 'session.open'), 'two processes must never hold one Devin session');
+  r.fire({ type: 'session.closed', sessionId: 'one' }); r.fire({ type: 'request.completed', requestId: 'c1' }); await r.tick(); assert.equal(r.sent.at(-1).type, 'session.open'); assert.equal(r.since().length, 0);
+  r.say('two', '_dab/ready', {}); r.user('two', 'a'); r.user('two', 'b'); r.opened('two', 'o2'); void r.c.send(ask('p3')); await r.tick();
+  assert.deepEqual(r.sent.filter((i) => i.type === 'session.prompt').map((i) => i.prompt.clientMessageId), ['p1', 'p2', 'p3']); assert.ok(!r.since().some((e) => ['session.opened', 'session.ready', 'timeline.item'].includes(e.type)), 'nothing is shown twice');
+});
+
+test('reopen behind the scenes: a failure or a mismatch ends the session visibly, fails queued input, and the later close is answered', async () => {
+  for (const how of ['failed', 'mismatch']) {
+    const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); await r.c.send(ask('p1')); r.fire({ type: 'request.completed', requestId: 'c1' }); await r.tick(); r.since();
+    if (how === 'failed') r.fire({ type: 'request.failed', requestId: 'o2', error: { message: 'boom' } }); else { r.user('two', 'a'); r.user('two', 'b'); r.user('two', 'c'); r.opened('two', 'o2'); }
+    const e = r.since(); assert.equal(e[0].type, 'session.runtime_failed'); assert.match(e[0].error.message, /Reload the agent/); assert.equal(e[1].result.type, 'failed'); assert.ok(!r.sent.some((i) => i.type === 'session.prompt'));
+    await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' }); assert.deepEqual(r.since().map((x) => x.type), ['session.closed', 'request.completed']);
+  }
+});
+
+test('ordinary path when anything is unknown: no rewind, unknown target, or a failed rewind', async () => {
+  for (const prep of [async () => {}, async (r: any) => r.rewind('st-?'), async (r: any) => { await r.c.send({ type: 'session.revert', requestId: 'r', sessionId: 'one', token: 'st-c', scope: 'conversation' }); r.fire({ type: 'request.failed', requestId: 'r', error: { message: 'no' } }); }]) {
+    const r = await rig(); await prep(r); r.since(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); assert.equal(r.since().length, 0); assert.equal(r.sent.at(-1).type, 'session.close'); await r.open(); assert.equal(r.since().length, 0); assert.equal(r.sent.at(-1).type, 'session.open');
+  }
 });

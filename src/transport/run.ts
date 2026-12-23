@@ -119,7 +119,7 @@ export async function main(argv: string[]): Promise<number> {
   createInterface({ input: child.stdout! }).on('line', (line) => {
     let m: unknown; try { m = JSON.parse(line); } catch { process.stderr.write(`DAB: non-JSON agent output ignored on stdout: ${line.slice(0, 80)}\n`); return; }   // S02: stdout carries protocol only
     if (!isObj(m)) { out(null, line); return; }
-    trace('a>p', m); try { const r = bridge.fromAgent(m); for (const f of r.forward) out(f === m ? null : f, line); } catch { out(null, line); }
+    trace('a>p', m); try { const r = bridge.fromAgent(m); for (const f of r.forward) out(f === m ? null : f, line); for (const q of r.reply) { trace('p>a', q); toAgent(q, ''); } } catch { out(null, line); }
   });
   const grace = Number(process.env['DAB_KILL_GRACE_MS'] ?? 5000);
   process.stdin.on('end', () => { child.stdin!.end(); const t = setTimeout(() => killOwnTree(child), grace); t.unref(); });   // client closed: give the agent time to exit, then kill our own tree
