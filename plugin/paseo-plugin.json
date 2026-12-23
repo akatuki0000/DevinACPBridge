@@ -1,0 +1,6 @@
+{
+  "id": "devin-dab",
+  "name": "Devin (DAB)",
+  "description": "Devin CLI over ACP with Devin ACP Bridge: delivers the Paseo profile role to Devin (first-prompt approximation until Devin advertises native systemPrompt).",
+  "requirements": { "paseo": ">=0.22.0 <0.23.0" }
+}

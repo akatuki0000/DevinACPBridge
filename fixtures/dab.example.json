@@ -1,0 +1,7 @@
+{
+  "policy": "AUTO",
+  "allowFirstPrompt": true,
+  "deliveryOwner": "dab",
+  "maxProfileBytes": 65536,
+  "agent": { "exe": "C:/path/to/devin.exe", "sha256": "<recommended: sha256 of that exact devin.exe>" }
+}

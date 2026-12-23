@@ -1,0 +1,63 @@
+# DAB 運用ガイド（成果物・使い方・更新）
+
+状態: 2026-12-23 時点。plugin 単体化とワンタッチ更新を実装済み（本番への反映は §7）。Supervisor / Implementer / Reviewer / Assistant の 4 profile が `devin-dab`、SWE-check Reviewer が `devin-dab-review`（全 5 profile が DAB 経由）。新規導入は [INSTALL.md](INSTALL.md)。
+
+## 1. 本番に置かれているもの
+| 場所 | 内容 |
+|---|---|
+| `~/.paseo/config.json` | `plugins.devin-dab`（directory 参照）の追加と、4 profile の `provider`。バックアップは `config.json.bak-dab-*`（元／各 profile 変更前） |
+| `C:\Users\<user>\.devin-acp-bridge\plugin\` | staging 済み plugin（`MANIFEST.json` に各ファイルの sha256）。**削除・移動すると plugin が壊れる**（参照型 install） |
+| `…\dab.json` / `…\ledger\` | 設定（agent.exe 絶対パス、`agent.sha256` 固定、`deliveryOwner=dab`）／台帳（digest のみ、本文なし）・認定 `certs.real.json` |
+| `…\review\` | `devin-dab-review` 用の別設定・台帳・認定（devin-review 相当） |
+| リポジトリ `C:\Users\<user>\projects\DevinACPBridge` | ソース、試験、`scripts/`、`docs/`。GitHub: akatuki0000/DevinACPBridge（private） |
+
+※ `%LOCALAPPDATA%` / `%APPDATA%` 配下にアプリ経由で作ったフォルダは Claude デスクトップアプリ専用のコピーになり、Paseo からは見えない。状態ディレクトリはそのため `%USERPROFILE%` 直下。
+
+## 2. 日常の使い方
+- profile（Supervisor 等）から agent を起動するだけ。新規 session の最初の prompt に `<dab_role_contract>` として役割が合成される（user-level の近似であり system-level ではない）。2 回目以降・resume では再注入しない。
+- 先頭が `/` の prompt（スラッシュコマンド）には合成せず、次の通常 prompt へ繰り延べる。
+- 子 Agent の役割は、Supervisor が `create_agent` の `settings.systemPrompt` に本文を渡したときだけ届く（DAB では補えない）。
+- 状態確認（読み取り専用・agent は起動しない）:
+  `node src/cli/dab.ts status --config C:\Users\<user>\.devin-acp-bridge\dab.json`（同 `doctor`）
+- 台帳: `…\ledger\ledger.jsonl`。session ごとに BOUND → SENDING → DELIVERED。再起動後に SENDING が残れば AMBIGUOUS（自動再送しない）。
+
+## 3. 失敗の見え方（fail-closed）
+認定が無効だと profile 付き session は **黙って役割なしで動かず**明示エラーになる。
+- `DAB: FEATURE_UNAVAILABLE: no certified+permitted route` → 認定の期限切れ／Devin の版・exe 変更／認定なし。§4 の再認定へ。
+- `agent sha256 mismatch … refusing to start`（終了コード 3）→ Devin の exe が更新された。§4 へ。
+- `did not initialize` → 起動 30 秒超過（既定。`DAB_STARTUP_TIMEOUT_MS` で調整）。
+- 認定や経路の問題では、profile なしの agent は素通し。ただし **exe の sha256 が固定値と違う場合は、profile の有無に関係なく `devin-dab` 系の全 session が起動しない**。
+- 更新が必要な間は、サイドバーに「DAB: 要更新」が出続け（解消すると消える）、通知も 1 回送る。通知そのものの表示時間は Paseo と OS が決め、固定表示の指定はできない。
+
+## 4. 今後の更新
+| きっかけ | やること |
+|---|---|
+| **Devin の更新 / 認定の期限**（30 日、3 日前から表示） | サイドバー「DAB: 要更新」→「更新を実行」。署名確認（Exafunction）→ provider ごとに 3 turn → 合格した分だけ `dab.json` と認定を更新。不合格なら変更せず、profile は起動しないまま |
+| **Devin が systemPrompt に対応** | 広告だけでは切り替えない。Paseo 側が送るようになるかも別に確認が要る |
+| **Paseo の更新**（要件 `>=0.22.0 <0.23.0`） | `paseo provider ls` で available を確認。0.23 以降は `sessionOpen` 契約を再確認してから範囲を更新 |
+| **DAB のコード変更** | `npm run bundle` → `npm run typecheck` → `npm test` → commit / push → `paseo plugin update devin-dab`（差分を確認して取り込む） |
+
+- ワンタッチ更新の試験 session は `<state>\recert-workspace` を作業フォルダにする（そこで `devin ls` すれば一覧できる）。
+- 以前の設定は `dab.json.bak-<日時>` に残る。
+- コマンドで行う場合は `scripts\recertify.mjs`（exe が変わった後は、先に `dab.json` の `sha256` を手で更新する）。
+
+## 5. 戻し方・撤去
+- profile 単位: UI で provider を `devin-acp` に戻す。または対応する `config.json.bak-dab-profile-*` の該当項目を戻して `paseo reload`。
+- 全体: 4 profile を戻した後 `paseo plugin remove devin-dab` → 必要なら `.devin-acp-bridge` を削除。元のバックアップ `config.json.bak-dab-20261221-151641` と照合可能。手順の一覧: `node src/cli/dab.ts plan uninstall --config …`。
+- 試験用の Devin session と Paseo agent は 2026-12-21 に削除済み（専用試験フォルダ配下の 48 件と agent 7 件。一時フォルダで作った再認定の session 数件は特定できず残る可能性がある）。
+
+## 6. 既知の限界
+- user-level の近似（モデルが契約を疑う挙動が観測された例あり）。形式衝突時の優先関係は未確定（サンプル各 1）。
+- 圧縮後の保持は限定サンプル（手動 `/compact` 各 1〜2）。自動圧縮・複数回圧縮は未測定。
+- 認定は環境 1・モデル 1・小サンプルの `VERIFIED_APPROX`。resume の本番実測、hook 経路（無効）、Job Object（強制終了時の孤児は 2 ケースで未発生）は未対応。
+- `devin-dab` は Speed/Fusion の専用 UI を持たない（profile では未使用）。thinking の表示段階が 3 段階（Devin は 5 段階）。
+- agent は `.exe` のみ解決（`.cmd` シム不可）。
+
+## 7. 現行の本番（staging 方式）からの移行（未実施）
+`devin-dab` を使う agent が動いていない時に行う。設定・台帳・認定は状態ディレクトリにあり、そのまま使う。profile の provider ID は変わらない。
+```powershell
+paseo plugin remove devin-dab
+paseo plugin install "https://github.com/akatuki0000/DevinACPBridge.git:plugin" --id devin-dab
+paseo provider ls
+```
+戻す場合は `paseo plugin remove devin-dab` の後、`paseo plugin install "$env:USERPROFILE\.devin-acp-bridge\plugin"`（旧 staging フォルダは残しておく）。

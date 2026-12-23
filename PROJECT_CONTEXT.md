@@ -1,0 +1,42 @@
+# PROJECT_CONTEXT — Devin ACP Bridge (DAB)
+
+更新: 2026-12-23 / **現在: plugin 単体化＋ワンタッチ更新を実装・隔離検証済み。本番への移行は未実施（docs/OPERATIONS.md §7）**
+
+## 目的
+Paseo User Agent Profile の役割指示を Devin（ACP）へ確実に届ける最小の仕組み。純正が充足したら自動停止・撤去。
+
+## 2026-12-23 の方針と状態
+- 方針: 認定（fail-closed）は維持。`plugin/` 単体で Git 配布（proxy は同梱し、起動時に状態ディレクトリへ展開）。Devin 更新はユーザー操作のワンタッチ更新。
+- connector 方式（plugin プロセス内で中継）は不採用: Paseo の agent ごとの env と cwd が `devin` に渡らないため。
+- 通知の固定表示は API に無いので、サイドバーの常時表示行で代替。
+- 検証: typecheck 0、`npm test` 74/74（独立レビューの指摘 4 件を修正後）。隔離 Paseo（daemon 0.22.4）で Git URL（file://）からの install、ワンタッチ更新（実 Devin、3 turn）、役割の到達、sha 不一致時のエラー表示を確認。画面（サイドバー行・更新画面）の描画は未確認。
+
+## 現在地（Gate C 完了・Gate D の D0〜D4 完了〔docs/GATE_D_PACKAGING.md / D1D2 / D3 / D4 の各 RESULT.md〕、D5-0 完了・G1=案A確定・D5-1〜D5-4 完了（本番に devin-dab を install 済み・canary 2/2 到達、既存 profile 未変更）〔docs/GATE_D5_PLAN.md 末尾〕・D5-5: 4 profile（Supervisor, Implementer, Reviewer, Assistant）切替済み・実動確認済み。SWE-check Reviewer も devin-dab-review へ切替済み・実動確認済み（全 5 profile が DAB 経由）。GitHub: akatuki0000/DevinACPBridge（private）へ push 済み。試験用 session（Devin 48 件・Paseo agent 7 件）は削除済み。導入手順は docs/INSTALL.md）
+docs/GATE_C_REPORT.md。独立レビュー PASS-WITH-NOTES（docs/GATE_C_REVIEW.md、major 5 件は対応、M5/m2 の一部と m7 が残）。typecheck 0 エラー、npm test 55/55、製品版 proxy の実機は レビュー前 first-prompt 3/3、レビュー後 9/10（1 件は Devin 応答なし。追加 8 回は proxy/直結とも全て応答、原因は未特定）、/command 繰延は両時点で確認。未導入（plugin 未インストール）。次: Gate D（隔離 Paseo での plugin 実機・認定・導入計画）の承認。
+
+## Gate B 経過
+B0＋新規 session のみ許可で実機試験済み（約 30 turn（計画上限に到達））。first-prompt 4/4・hook 3/3・負対照漏洩なし・同時 4 role 交差 0・load で追加注入 0。native 不成立。T14 圧縮: PASS（限定、/compact 後 30s 待機で完了、marker 保持 2/2、再注入なし）。未確定: 子 Agent・plugin 実機（B3、別承認）、自動圧縮・複数回圧縮。試験 session 23 件が本番 session store に残存（削除未実施、ユーザー判断）。詳細は docs/POC_EVIDENCE.md。
+
+## Gate A 結果（Verdict: CONDITIONAL GO）
+- Paseo 0.22.1 は profile の systemPrompt を plugin provider 境界まで運ぶが、ACP `session/new|load` には載せない（`plugin/.../acp-internal/connection.js:726-760`）。本文は `transformer.sessionOpen` にだけ渡る。既存 `devin-acp` plugin は `sessionOpen` 無し、汎用 ACP（`devin`/`devin-review`）は経路なし。ACP SDK 0.17.1 に systemPrompt 型なし（ただし追加フィールドのシリアライズ自体は可能）。
+- **B0 実測済み**: devin 3000.17.1027 は initialize で systemPrompt を**広告しない**（`docs/evidence-b0-initialize.response.jsonl`）。native 不成立。残る route は近似（first-prompt / hook）のみ。
+- 子 Agent: orchestrator が `create_agent` の `settings.systemPrompt` に本文を渡せば DAB の経路に乗る。渡さなければ DAB では救えない（ユーザー確認済みの理解）。
+- 推奨: 新規の独立 plugin（`sessionOpen`→`_meta.dab`）+ DAB proxy（native append 変換、同意制 first-prompt 保険）。未認定の近似は無言で使わない。
+- mock: `node --test tests/dab.test.mjs` → 24/24 PASS。T/B の未実施・未カバー項目は POC_EVIDENCE に明記。
+
+## 確定事項
+- 禁止事項は DAB_START_INSTRUCTION.md のとおり維持（既存プラグイン・本番設定・認証・session の変更なし、push なし）。
+- mock 認定は production に無効。advertise だけでは退役しない。
+
+## 残リスク / 未確定
+実 initialize 広告、`AcpTransformer.sessionOpen` の契約型、`_meta` の無害性、Hooks の ACP 発火・優先度・圧縮、別の plugin の実装と有効状態、子 Agent 転記依存。
+
+## 次に読む
+0. docs/GATE_C_REPORT.md（実装結果・未実施・残リスク）、docs/GATE_C_DESIGN.md、AGENTS.md
+1. docs/IMPLEMENTATION_DECISION.md（判断と条件）
+2. docs/GATE_B_EXECUTION_PLAN.md（承認が必要な実機計画）
+3. docs/DISCOVERY_REPORT.md（根拠・行番号）→ COMPATIBILITY_MATRIX / POC_EVIDENCE / NATIVE_RETIREMENT_MATRIX
+
+## 作業状態
+- 作成物: docs/（6 点）、src/、tests/、package.json、.gitignore。git 未初期化。スクラッチの asar 展開コピーは `...\scratchpad\paseo-asar`（再作成可能）。
+- **次の一手はユーザーの Gate B 承認待ち。Gate B/C 実装・導入・統合は未承認。**

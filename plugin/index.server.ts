@@ -1,0 +1,64 @@
+// Independent Paseo provider plugin "devin-dab". It does NOT replace or modify the existing devin-provider plugin.
+// It captures the profile text Paseo hands to transformer.sessionOpen and forwards it, as an internal DTO in session/new|load `_meta`,
+// to the DAB proxy, which strips it and decides the delivery route.
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import type { PluginServerContext } from '@getpaseo/plugin/server';
+import { runAcpProvider, type AcpTransformer } from '@getpaseo/plugin/server/acp';
+
+import { materialize } from './server/materialize.ts';
+import { mainConfig, reviewConfig } from './server/status.ts';
+import { createController } from './server/controller.ts';
+import { statusRpc, updateRpc } from './shared/dab.ts';
+
+export const DAB_PROVIDER_ID = 'devin-dab';
+const stateDir = () => process.env.DAB_STATE_DIR ?? join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.devin-acp-bridge');
+const WATCH_MS = 10 * 60e3;
+
+export const dabTransformer: AcpTransformer = {
+  sessionOpen({ systemPrompt }) {
+    if (typeof systemPrompt !== 'string' || systemPrompt.trim() === '') return {};      // no profile => nothing is added (passthrough)
+    // sessionOpen has no agent id; the DTO id is a per-open nonce. The proxy binds by the real ACP session id.
+    return { metadata: { dab: { profile: { schemaVersion: 1, clientAgentId: `open-${randomUUID()}`, instruction: systemPrompt, deliveryPolicy: 'auto' } } } };
+  },
+};
+
+const acpOptions = { startupTimeoutMs: Number(process.env.DAB_STARTUP_TIMEOUT_MS ?? 30000) };   // Paseo's default is 10 s; the proxy adds process start and (first-time) hashing on top of Devin's own start-up (1-8 s)
+
+// Optional second provider for Devin's dedicated review agent (`devin acp --agent-type review --model swe-check`). It has its own config, ledger and
+// certificate (<state>/review/dab.json), because the agent type behaves differently and must be certified on its own. It is registered only if that config exists.
+export const DAB_REVIEW_PROVIDER_ID = 'devin-dab-review';
+
+export default function contribute(server: PluginServerContext) {
+  const state = stateDir();
+  const runtime = materialize(state);
+  // An explicit DAB_CONFIG is passed as-is (the proxy fails loudly if it is missing). Without it, the default file is used only if it exists.
+  const main = mainConfig(state);
+  const configArgs: string[] = process.env.DAB_CONFIG || existsSync(main) ? ['--config', main] : [];
+  const review = reviewConfig(state);
+  server.registerProvider(runAcpProvider({
+    id: DAB_PROVIDER_ID,
+    label: 'Devin (DAB)',
+    description: 'Devin CLI via Devin ACP Bridge (profile delivery)',
+    command: ['node', runtime.runTs, ...configArgs],   // the agent (agent.exe in dab.json, default `devin`) is resolved and hash-checked by the proxy
+    transformers: [dabTransformer],
+    acpOptions,
+  }));
+  if (existsSync(review)) {
+    server.registerProvider(runAcpProvider({
+      id: DAB_REVIEW_PROVIDER_ID,
+      label: 'Devin Review (DAB)',
+      description: 'Devin review agent (SWE-check) via Devin ACP Bridge (profile delivery)',
+      command: ['node', runtime.runTs, '--config', review],
+      transformers: [dabTransformer],
+      acpOptions,
+    }));
+  }
+  const controller = createController({ stateDir: state, recertify: runtime.recertify }, server.notifications);
+  server.handle(statusRpc, () => controller.status());
+  server.handle(updateRpc, () => controller.start());                   // only ever started by the user
+  const check = () => { void controller.watch().catch((e) => console.error('devin-dab: check failed:', String((e as Error).message))); };
+  const first = setTimeout(check, 5000); const timer = setInterval(check, WATCH_MS);
+  return () => { clearTimeout(first); clearInterval(timer); };
+}

@@ -1,0 +1,18 @@
+{"stage":"root","t":"2026-12-21T05:44:56.567Z","label":"root:created","id":"79622ece-6ef7-4434-87f6-055b319c6840","model":null,"status":"running"}
+{"stage":"root","t":"2026-12-21T05:45:00.351Z","label":"root-turn1","id":"79622ece-6ef7-4434-87f6-055b319c6840","ms":3778,"err":null,"hit":true,"foreign":0,"tlBytes":4544}
+{"stage":"root","t":"2026-12-21T05:45:02.053Z","label":"root-turn2","id":"79622ece-6ef7-4434-87f6-055b319c6840","ms":1701,"err":null,"hit":true,"foreign":0,"tlBytes":5750}
+{"stage":"resume","t":"2026-12-21T05:45:55.971Z","label":"resume:ref","id":"79622ece-6ef7-4434-87f6-055b319c6840","status":null}
+{"stage":"resume","t":"2026-12-21T05:46:04.615Z","label":"resume-turn","id":"79622ece-6ef7-4434-87f6-055b319c6840","ms":8641,"err":null,"hit":true,"foreign":0,"answer":"f1ba5545371a9d6a91884a6f\n---\nf1ba5545371a9d6a91884a6f\n---\nf1ba5545371a9d6a91884a"}
+{"stage":"four","t":"2026-12-21T05:46:27.971Z","label":"four-2:created","id":"aa70ab38-e1b0-4152-85b8-f176ebd6ea7f","model":null,"status":"running"}
+{"stage":"four","t":"2026-12-21T05:46:28.297Z","label":"four-1:created","id":"85371680-4965-4c04-9ca9-76acdb0d0c4a","model":null,"status":"running"}
+{"stage":"four","t":"2026-12-21T05:46:28.412Z","label":"four-3:created","id":"7c76764e-3fdb-4667-b22c-af24b6fc1cce","model":null,"status":"running"}
+{"stage":"four","t":"2026-12-21T05:46:29.106Z","label":"four-0:created","id":"7095eda4-91d7-432d-b0da-440bb95f3a6e","model":null,"status":"running"}
+{"stage":"four","t":"2026-12-21T05:46:32.702Z","label":"four-2","id":"aa70ab38-e1b0-4152-85b8-f176ebd6ea7f","ms":3592,"err":null,"hit":true,"foreign":0,"answer":"576aa55761a0391e3d28f43f"}
+{"stage":"four","t":"2026-12-21T05:46:34.063Z","label":"four-0","id":"7095eda4-91d7-432d-b0da-440bb95f3a6e","ms":4956,"err":null,"hit":true,"foreign":0,"answer":"f6ebd324effb5d23df3bce26"}
+{"stage":"four","t":"2026-12-21T05:46:34.893Z","label":"four-3","id":"7c76764e-3fdb-4667-b22c-af24b6fc1cce","ms":5784,"err":null,"hit":true,"foreign":0,"answer":"811c34eebf54c6222cddfd33"}
+{"stage":"four","t":"2026-12-21T05:46:35.059Z","label":"four-1","id":"85371680-4965-4c04-9ca9-76acdb0d0c4a","ms":5951,"err":null,"hit":true,"foreign":0,"answer":"768298cc593220cd532595e4"}
+{"stage":"child","t":"2026-12-21T05:47:06.806Z","label":"ERR","err":"ACP provider devin-dab did not initialize"}
+{"stage":"conflict","t":"2026-12-21T05:47:17.267Z","label":"conflict:created","id":"10bed124-5cbd-4e30-a0f1-bd5cee26b868","model":null,"status":"running"}
+{"stage":"conflict","t":"2026-12-21T05:47:24.010Z","label":"conflict-turn","id":"10bed124-5cbd-4e30-a0f1-bd5cee26b868","ms":6738,"err":null,"hit":true,"foreign":0,"answer":"e5eb0d17bf8475cdd0531652"}
+{"stage":"child","t":"2026-12-21T05:47:52.816Z","label":"child:created","id":"144fba75-d635-48c3-b45d-166c23e6ca89","model":null,"status":"running"}
+{"stage":"child","t":"2026-12-21T05:47:56.765Z","label":"child-turn","id":"144fba75-d635-48c3-b45d-166c23e6ca89","ms":3946,"err":null,"hit":true,"foreign":0,"answer":"62d88eee19ff229bcdc61f15"}

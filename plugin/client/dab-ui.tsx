@@ -1,0 +1,45 @@
+import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { SidebarRow } from '@getpaseo/plugin/client/ui';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { Pressable, ScrollView, Text, View } from 'react-native';
+import { statusRpc, updateRpc, type DabStatus } from '../shared/dab.ts';
+
+const LABEL = { ok: '正常', expiring: '期限が近い', update_required: '更新が必要', broken: '確認できない' } as const;
+function useDabStatus() {
+  const fetchStatus = useRpc(statusRpc);
+  return useQuery({ queryKey: ['devin-dab', 'status'], queryFn: () => fetchStatus({}), refetchInterval: (q) => ((q.state.data as DabStatus | undefined)?.running ? 2000 : 60000) });
+}
+/** Stays in the sidebar for as long as something needs attention; renders nothing otherwise. */
+export function DabSidebarItem({ openScreen, currentScreen }: PluginSidebarItemProps) {
+  const { data } = useDabStatus();
+  if (!data || data.targets.every((t) => t.state === 'ok')) return null;
+  const label = data.running ? 'DAB: 更新中' : data.targets.some((t) => t.state === 'update_required' || t.state === 'broken') ? 'DAB: 要更新' : 'DAB: 期限が近い';
+  return <SidebarRow icon="TriangleAlert" label={label} active={currentScreen?.screenId === 'dab'} onPress={() => openScreen({ screenId: 'dab' })} />;
+}
+
+export function DabScreen({ theme, layout }: PluginScreenProps) {
+  const query = useDabStatus();
+  const startUpdate = useRpc(updateRpc);
+  const update = useMutation({ mutationFn: () => startUpdate({}), onSettled: () => { void query.refetch(); } });
+  const data = query.data;
+  const busy = !!data?.running || update.isPending;
+  const text = { color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14 };
+  const muted = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 12 };
+  return (
+    <ScrollView style={{ flex: 1, backgroundColor: theme.colors.surface0 }} contentContainerStyle={{ padding: layout.compact ? 16 : 24, gap: 12 }}>
+      {query.error ? <Text style={text}>状態を取得できません: {String((query.error as Error).message)}</Text> : null}
+      {data?.targets.map((t) => (
+        <View key={t.id} style={{ gap: 2 }}>
+          <Text style={text}>{t.id}: {LABEL[t.state]}</Text>
+          <Text style={muted}>{t.detail}{t.expiresAt ? `（期限 ${new Date(t.expiresAt).toLocaleDateString()}）` : ''}</Text>
+        </View>
+      ))}
+      <Text style={muted}>更新は、devin.exe の署名を確認してから、provider ごとに 3 turn のモデル呼び出しで役割が届くかを試します。合格した場合だけ設定を書き換えます。</Text>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: busy }} disabled={busy} onPress={() => update.mutate()}
+        style={{ alignSelf: 'flex-start', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, backgroundColor: theme.colors.surface2, opacity: busy ? 0.6 : 1 }}>
+        <Text style={text}>{busy ? '更新中…' : '更新を実行'}</Text>
+      </Pressable>
+      {data?.log.map((line, i) => <Text key={i} style={muted}>{line}</Text>)}
+    </ScrollView>
+  );
+}

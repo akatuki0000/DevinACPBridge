@@ -1,0 +1,1 @@
+{ "name": "paseo-plugin-devin-dab", "version": "0.2.0", "private": true, "type": "module", "description": "Devin ACP Bridge provider (devin-dab) with one-touch re-certification. The proxy runs as a separate node process (Node >= 22.18)." }
