@@ -3,7 +3,7 @@
 // to the DAB proxy, which strips it and decides the delivery route.
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
 import { runAcpProvider, type AcpTransformer } from '@getpaseo/plugin/server/acp';
 
@@ -31,6 +31,10 @@ const acpOptions = { startupTimeoutMs: Number(process.env.DAB_STARTUP_TIMEOUT_MS
 // certificate (<state>/review/dab.json), because the agent type behaves differently and must be certified on its own. It is registered only if that config exists.
 export const DAB_REVIEW_PROVIDER_ID = 'devin-dab-review';
 
+function messageRevertEnabled(config: string): boolean {
+  try { return JSON.parse(readFileSync(config, 'utf8')).allowMessageRevert === true; } catch { return false; }
+}
+
 export default function contribute(server: PluginServerContext) {
   const state = stateDir();
   const runtime = materialize(state);
@@ -38,15 +42,16 @@ export default function contribute(server: PluginServerContext) {
   const main = mainConfig(state);
   const configArgs: string[] = [process.env.DAB_CONFIG ? '--config' : '--config-if-exists', main];   // first-time setup creates the file after this point
   const review = reviewConfig(state);
-  const revert = createRevertSupport();
-  server.registerProvider(revert.wrap(runAcpProvider({
+  const revert = messageRevertEnabled(main) ? createRevertSupport() : null;   // without the option the provider is exactly Paseo's own ACP adapter
+  const provider = runAcpProvider({
     id: DAB_PROVIDER_ID,
     label: 'Devin (DAB)',
     description: 'Devin CLI via Devin ACP Bridge (profile delivery)',
     command: ['node', runtime.runTs, ...configArgs],   // the agent (agent.exe in dab.json, default `devin`) is resolved and hash-checked by the proxy
-    transformers: [dabTransformer, revert.transformer],
+    transformers: revert ? [dabTransformer, revert.transformer] : [dabTransformer],
     acpOptions,
-  })));
+  });
+  server.registerProvider(revert ? revert.wrap(provider) : provider);
   if (existsSync(review)) {
     server.registerProvider(runAcpProvider({
       id: DAB_REVIEW_PROVIDER_ID,

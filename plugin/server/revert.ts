@@ -11,7 +11,7 @@ type Session = { ready: boolean; held: ProviderEvent[] | null; timer?: ReturnTyp
 
 export function createRevertSupport() {
   const sessions = new Map<string, Session>();
-  const session = (id: string): Session => { let s = sessions.get(id); if (!s) { s = { ready: false, held: null, items: new Map(), steps: new Map(), emit: () => {} }; sessions.set(id, s); } return s; };
+  const session = (id: string): Session => { let s = sessions.get(id); if (!s) { if (sessions.size >= 500) sessions.delete(sessions.keys().next().value!); s = { ready: false, held: null, items: new Map(), steps: new Map(), emit: () => {} }; sessions.set(id, s); } return s; };
   const flush = (s: Session) => { clearTimeout(s.timer); const held = s.held ?? []; s.held = null; for (const e of held) s.emit(e); };
   const withToken = (e: ItemEvent, stepId: string): ItemEvent => ({ ...e, item: { ...e.item, revertToken: stepId } });
 
@@ -20,6 +20,7 @@ export function createRevertSupport() {
       if (!method.startsWith('_dab/')) return null;
       const p = params as { id?: string; stepId?: string }; const s = session(sessionId);
       if (method === '_dab/ready') s.ready = true;
+      else if (method === '_dab/prompt' && !p.id) flush(s);
       else if (method === '_dab/prompt' && p.id && s.held) {              // the id Paseo stores for this prompt is the one Devin replays later
         const first = s.held[0] as ItemEvent; const e = { ...first, item: { ...first.item, messageId: p.id } } as ItemEvent;
         s.held[0] = e; s.items.set(p.id, e); flush(s);
@@ -45,6 +46,7 @@ export function createRevertSupport() {
         if (!('sessionId' in event) || typeof event.sessionId !== 'string') return emit(event);
         const s = session(event.sessionId); s.emit = emit; mine.add(event.sessionId);
         if (event.type === 'session.closed') { flush(s); sessions.delete(event.sessionId); mine.delete(event.sessionId); return emit(event); }
+        if (s.held && event.type === 'timeline.item' && event.item.type === 'user_message') flush(s);   // never attach a later prompt's id to an earlier message
         if (s.held) { s.held.push(event); return; }
         if (event.type === 'session.opened' && s.ready) return emit({ ...event, capabilities: [...event.capabilities, ...extra] });
         if (event.type === 'timeline.item' && event.item.type === 'user_message' && s.ready) {

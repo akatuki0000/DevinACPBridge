@@ -18,11 +18,16 @@
 - 送信メッセージの ID は Devin が決める。こちらが本文ブロックの `_meta["cognition.ai/clientMessageId"]` に付けた印は、履歴の再送時にそのまま返る（対応付けに使う）。
 
 ## 試作（既定で無効）
-`dab.json` の `allowMessageRevert: true` で有効。
+`dab.json` の `allowMessageRevert: true` で有効（変更後は `paseo plugin reload devin-dab`）。無効のときは Paseo 標準の ACP adapter をそのまま使う。
 
 - proxy（`src/transport/bridge.ts`）: 対応の申告、印の付与、step ID の通知、`_dab/revert` → `revert/execute` の変換。
 - plugin（`plugin/server/revert.ts`）: `runAcpProvider` の戻り値を包み、`session.revert.conversation` / `both` の広告、`revertToken` の付与、要求の中継（公式の `AcpConfigureContext.request` を使う）。
 - 役割: 役割を含むメッセージまで戻すと台帳を `BOUND` に戻し、次の依頼文で入れ直す。先に台帳へ書くので、途中で落ちても重複するだけで失われない。
+
+- 対応付けは、依頼の応答が返す `userMessageId`（中断時も返ることを実測）か、再送された履歴だけを根拠にする。推測しない。
+- 巻き戻しを拒否する場合: 実行中の turn がある、profile が会話の開始時と違い役割を復元できない、1 接続に複数の session がある。
+
+独立レビューの指摘（重大 3、中 3、軽微 4）を修正済み。試験 86/86。
 
 隔離 Paseo（0.22.4）＋実 Devin での確認結果:
 

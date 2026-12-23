@@ -46,6 +46,8 @@ export function redactForTrace(m: Msg): Record<string, unknown> {
   const p = m.params ?? {};
   if (m.method === 'session/prompt') o['params'] = { sessionId: p.sessionId, blocks: Array.isArray(p.prompt) ? p.prompt.map((b: any) => ({ type: b?.type, chars: typeof b?.text === 'string' ? b.text.length : undefined })) : null };
   else if (m.method === 'session/new' || m.method === 'session/load' || m.method === 'session/resume') o['params'] = { ...(p.sessionId ? { sessionId: p.sessionId } : {}), cwd: p.cwd, mcpServers: Array.isArray(p.mcpServers) ? p.mcpServers.map((s: any) => ({ name: s?.name, type: s?.type })) : undefined, metaKeys: p._meta && typeof p._meta === 'object' ? Object.keys(p._meta) : undefined, hasSystemPrompt: p.systemPrompt !== undefined };
+  else if (m.method === 'session/update') o['params'] = { sessionId: p.sessionId, update: p.update?.sessionUpdate };   // replayed messages and answers are conversation text
+  else if (m.method?.startsWith('_')) o['params'] = { keys: Object.keys(p) };                                              // vendor payloads may quote prompts
   else if (m.method) o['params'] = p;                                  // control calls (set_mode / set_config_option / set_model ...) carry no secrets
   if (m.error) o['error'] = m.error;
   if (m.result !== undefined && m.result !== null) {

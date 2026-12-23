@@ -19,7 +19,7 @@ export type BridgeOpts = {
   allowRevert?: boolean;   // use Devin's (undocumented) cognition.ai/revert extension
 };
 type Rec = { digest: string; route: Route; state: string; text?: string };
-type Pending = { kind: 'init' } | { kind: 'setup'; method: string; sid?: string; rec: Rec | null } | { kind: 'prompt'; sid: string; text: string; mark?: string } | { kind: 'plain'; mark?: string } | { kind: 'revert'; sid: string; undo: (() => void) | null };
+type Pending = { kind: 'init' } | { kind: 'setup'; method: string; sid?: string; rec: Rec | null } | { kind: 'prompt'; sid: string; text: string; mark?: string } | { kind: 'plain'; mark?: string } | { kind: 'revert'; rearm: boolean };
 type Out = { forward: Msg[]; reply: Msg[] };
 const err = (id: Msg['id'], code: number, message: string): Msg => ({ jsonrpc: '2.0', id, error: { code, message } });
 
@@ -30,6 +30,7 @@ export class Bridge {
   events: Array<Record<string, unknown>> = [];          // in-memory diagnostics (digests only)
   hookRegistry = new Map<string, string>();
   private revertOk = false; private sid = ''; private steps: string[] = []; private roleStep: string | null = null; private roleRemoved = false;
+  private severalSessions = false; private loadedDigest: string | null = null;
   private marks = new Map<string, string>();              // our prompt mark -> Devin step id
   opts: BridgeOpts; private ledger: Ledger | null;
   constructor(opts: BridgeOpts = {}, ledger: Ledger | null = null) { this.opts = opts; this.ledger = ledger; }
@@ -43,7 +44,7 @@ export class Bridge {
   }
 
   private note(method: string, params: Record<string, unknown> = {}): Msg { return { jsonrpc: '2.0', method, params }; }
-  /** Tell the plugin which Devin step a user message is. */
+  /** Tell the plugin which Devin step a user message is. Only called with evidence (the prompt's own response, or a replayed chunk): a wrong link would rewind too far. */
   private step(mark: string, stepId: string): Msg[] {
     if (!this.steps.includes(stepId)) this.steps.push(stepId);
     if (this.marks.get(mark) === stepId) return [];
@@ -58,17 +59,18 @@ export class Bridge {
   private revert(msg: Msg): Out {
     const fail = (m: string): Out => ({ forward: [], reply: [err(msg.id, -32000, `DAB: ${m}`)] });
     const { stepId, scope } = msg.params ?? {}; const sid = this.sid;
-    if (!this.revertOk || !sid || typeof stepId !== 'string') return fail('rewind is not available for this session');
-    let undo: (() => void) | null = null;
+    if (!this.revertOk || !sid || this.severalSessions || typeof stepId !== 'string') return fail('rewind is not available for this session');
+    if ([...this.pending.values()].some((p) => p.kind === 'prompt' || p.kind === 'plain' || p.kind === 'revert')) return fail('a turn is still running; stop it before rewinding');
+    let rearm = false;
     try {
       const b = this.ledger?.get(sid);
       const at = this.steps.indexOf(stepId), role = this.roleStep ? this.steps.indexOf(this.roleStep) : -1;
-      if (b && b.route === Routes.FIRST_PROMPT && b.state !== 'BOUND' && !(role >= 0 && at > role)) {   // the role message goes away (or we cannot tell): deliver it again on the next prompt
-        this.ledger!.bind(sid, b.digest, b.route, 'BOUND');            // recorded BEFORE the rewind: a crash in between can only duplicate the role, never lose it
-        undo = () => { try { this.ledger!.bind(sid, b.digest, b.route, b.state); } catch { /* BOUND only means one extra delivery */ } };
-      }
+      rearm = !!b && b.route === Routes.FIRST_PROMPT && !(role >= 0 && at > role);   // the role message goes away (or we cannot tell): deliver it again on the next prompt
+      if (rearm && this.loadedDigest !== b!.digest) return fail('the profile changed since this conversation started, so its role could not be restored; choose a later message or start a new agent');
+      // Recorded BEFORE the rewind and kept even if Devin reports an error (it may have rewound already): the worst case is a duplicate role, never a lost one.
+      if (rearm && b!.state !== 'BOUND') this.ledger!.bind(sid, b!.digest, b!.route, 'BOUND');
     } catch (e) { return fail(`cannot record the rewind (${(e as Error).message}); nothing was changed`); }
-    this.pending.set(msg.id!, { kind: 'revert', sid, undo });
+    this.pending.set(msg.id!, { kind: 'revert', rearm });
     return { forward: [{ jsonrpc: '2.0', id: msg.id, method: '_cognition.ai/revert/execute', params: { sessionId: sid, stepId, skipFileUndo: scope !== 'both' } }], reply: [] };
   }
 
@@ -83,7 +85,7 @@ export class Bridge {
       const o = this.setup(msg);
       return this.revertOk && o.forward.length ? { ...o, reply: [this.note('_dab/ready'), ...o.reply] } : o;   // before the agent replays history, so replayed messages get their tokens
     }
-    if (msg.method === 'session/prompt') return this.prompt(msg);
+    if (msg.method === 'session/prompt') { const o = this.prompt(msg); return this.revertOk && !o.forward.length ? { ...o, reply: [this.note('_dab/prompt'), ...o.reply] } : o; }   // refused: release the message the plugin is holding
     const meta = msg.params?._meta;
     if (meta && typeof meta === 'object' && 'dab' in meta) {            // e.g. session/fork: the internal DTO must never reach the agent
       const params = structuredClone(msg.params); delete params._meta.dab; if (Object.keys(params._meta).length === 0) delete params._meta;
@@ -94,18 +96,13 @@ export class Bridge {
 
   fromAgent(msg: Msg): Out {
     const before: Msg[] = [];                                            // notifications for the plugin, delivered ahead of the message
-    if (this.revertOk && msg.method === 'session/update' && msg.params?.update?.sessionUpdate === 'user_message_chunk') {
+    if (this.revertOk && msg.method === 'session/update' && msg.params?.update?.sessionUpdate === 'user_message_chunk' && (!this.sid || msg.params.sessionId === this.sid)) {
       const u = msg.params.update; const stepId = u._meta?.[MARK];
       if (typeof stepId === 'string') {
         const id = typeof u.content?._meta?.[MARK] === 'string' ? u.content._meta[MARK] : stepId;
         if (typeof u.content?.text === 'string' && u.content.text.startsWith(ROLE_OPEN)) this.roleStep = stepId;
         return { forward: [...this.step(id, stepId), { ...msg, params: { ...msg.params, update: { ...u, messageId: id } } }], reply: [] };
       }
-    }
-    if (this.revertOk && msg.method === '_cognition.ai/revert/stepsUpdated' && Array.isArray(msg.params?.steps)) {
-      const last = msg.params.steps.filter((s: any) => s?.kind === 'prompt').at(-1)?.stepId;
-      const open = [...this.pending.values()].filter((p): p is Extract<Pending, { mark?: string }> => (p.kind === 'prompt' || p.kind === 'plain') && !!p.mark && !this.marks.has(p.mark));
-      if (typeof last === 'string' && !this.steps.includes(last) && open.length === 1) { if (open[0]!.kind === 'prompt') this.roleStep = last; before.push(...this.step(open[0]!.mark!, last)); }
     }
     if (msg.id !== undefined && (msg.result !== undefined || msg.error) && this.pending.has(msg.id)) {
       const p = this.pending.get(msg.id)!; this.pending.delete(msg.id);
@@ -114,10 +111,10 @@ export class Bridge {
         this.revertOk = !!this.opts.allowRevert && msg.result?.agentCapabilities?._meta?.['cognition.ai/revert'] === true;
         if (this.opts.identityFrom) this.opts.identity = this.opts.identityFrom(msg.result);
       } else if (p.kind === 'revert') {
-        if (msg.error) p.undo?.(); else if (p.undo) this.roleRemoved = true;
-        this.log(msg.error ? 'revert_failed' : 'reverted', { redeliver: !!p.undo });
+        if (p.rearm) this.roleRemoved = true;
+        this.log(msg.error ? 'revert_failed' : 'reverted', { redeliver: p.rearm });
       } else if (p.kind === 'setup') {
-        if (!msg.error) { this.sid = (msg.result?.sessionId as string | undefined) ?? p.sid ?? this.sid; }
+        if (!msg.error) { const sid = (msg.result?.sessionId as string | undefined) ?? p.sid ?? this.sid; if (this.sid && sid !== this.sid) this.severalSessions = true; this.sid = sid; }
         if (!msg.error && p.rec) {                                     // success = no error (a null result is still a success)
           const sid = (msg.result?.sessionId as string | undefined) ?? p.sid;
           if (sid) { this.sessions.set(sid, p.rec); this.bind(sid, p.rec, p.rec.route === Routes.NATIVE ? 'DELIVERED' : 'BOUND'); if (p.rec.route === Routes.HOOK_CONTEXT && p.rec.text) this.hookRegistry.set(sid, p.rec.text); }
@@ -158,6 +155,7 @@ export class Bridge {
     let prof: Profile | null;
     try { prof = intake(dto, this.opts.maxProfileBytes); } catch (e) { if (e instanceof IntakeError) return { forward: [], reply: [err(msg.id, -32602, `DAB intake: ${e.code}`)] }; throw e; }
     if (!prof) return passthrough();
+    this.loadedDigest = prof.digest;
     const isNew = msg.method === 'session/new';
     const sid: string | undefined = params.sessionId;
     let prior: ReturnType<Ledger['get']> | undefined;
