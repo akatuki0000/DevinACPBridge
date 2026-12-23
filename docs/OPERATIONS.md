@@ -1,12 +1,12 @@
 # DAB 運用ガイド（成果物・使い方・更新）
 
-状態: 2026-12-23 時点。plugin 単体化とワンタッチ更新を実装済み（本番への反映は §7）。Supervisor / Implementer / Reviewer / Assistant の 4 profile が `devin-dab`、SWE-check Reviewer が `devin-dab-review`（全 5 profile が DAB 経由）。新規導入は [INSTALL.md](INSTALL.md)。
+状態: 2026-12-23 時点。plugin 単体化とワンタッチ更新を実装済み（本番は GitHub 版へ移行済み）。Supervisor / Implementer / Reviewer / Assistant の 4 profile が `devin-dab`、SWE-check Reviewer が `devin-dab-review`（全 5 profile が DAB 経由）。新規導入は [INSTALL.md](INSTALL.md)。
 
 ## 1. 本番に置かれているもの
 | 場所 | 内容 |
 |---|---|
-| `~/.paseo/config.json` | `plugins.devin-dab`（directory 参照）の追加と、4 profile の `provider`。バックアップは `config.json.bak-dab-*`（元／各 profile 変更前） |
-| `C:\Users\<user>\.devin-acp-bridge\plugin\` | staging 済み plugin（`MANIFEST.json` に各ファイルの sha256）。**削除・移動すると plugin が壊れる**（参照型 install） |
+| `~/.paseo/config.json` | `plugins.devin-dab`（GitHub から取得）の追加と、profile の `provider`。バックアップは `config.json.bak-dab-*`（元／各 profile 変更前） |
+| `…\.devin-acp-bridge\runtime\` | plugin が起動時に展開する proxy（plugin 本体は Paseo の管理下に Git から取得）。旧 `plugin\` は戻し用に残置 |
 | `…\dab.json` / `…\ledger\` | 設定（agent.exe 絶対パス、`agent.sha256` 固定、`deliveryOwner=dab`）／台帳（digest のみ、本文なし）・認定 `certs.real.json` |
 | `…\review\` | `devin-dab-review` 用の別設定・台帳・認定（devin-review 相当） |
 | リポジトリ `C:\Users\<user>\projects\DevinACPBridge` | ソース、試験、`scripts/`、`docs/`。GitHub: akatuki0000/DevinACPBridge（private） |
@@ -53,7 +53,7 @@
 - `devin-dab` は Speed/Fusion の専用 UI を持たない（profile では未使用）。thinking の表示段階が 3 段階（Devin は 5 段階）。
 - agent は `.exe` のみ解決（`.cmd` シム不可）。
 
-## 7. 現行の本番（staging 方式）からの移行（未実施）
+## 7. staging 方式から GitHub 版への移行（本番は 2026-12-23 に実施済み）
 `devin-dab` を使う agent が動いていない時に行う。設定・台帳・認定は状態ディレクトリにあり、そのまま使う。profile の provider ID は変わらない。
 ```powershell
 paseo plugin remove devin-dab

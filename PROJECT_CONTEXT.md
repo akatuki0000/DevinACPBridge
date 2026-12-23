@@ -1,6 +1,6 @@
 # PROJECT_CONTEXT — Devin ACP Bridge (DAB)
 
-更新: 2026-12-23 / **現在: plugin 単体化＋ワンタッチ更新を実装・隔離検証済み。本番への移行は未実施（docs/OPERATIONS.md §7）**
+更新: 2026-12-23 / **現在: plugin 単体化＋ワンタッチ更新を実装・隔離検証済み。本番も GitHub 版へ移行済み。次は Devin 更新時の挙動確認**
 
 ## 目的
 Paseo User Agent Profile の役割指示を Devin（ACP）へ確実に届ける最小の仕組み。純正が充足したら自動停止・撤去。
@@ -9,6 +9,7 @@ Paseo User Agent Profile の役割指示を Devin（ACP）へ確実に届ける�
 - 方針: 認定（fail-closed）は維持。`plugin/` 単体で Git 配布（proxy は同梱し、起動時に状態ディレクトリへ展開）。Devin 更新はユーザー操作のワンタッチ更新。
 - connector 方式（plugin プロセス内で中継）は不採用: Paseo の agent ごとの env と cwd が `devin` に渡らないため。
 - 公開: akatuki0000/DevinACPBridge（public、履歴を作り直して公開）。旧履歴は DevinACPBridge-private（private、ローカルは `private-history` ブランチ）。`private-history` を public へ push しないこと。GitHub URL からの install は隔離環境で確認済み。
+- 本番移行（2026-12-23）: provider 2 件 available、状態判定 ok、各 1 turn で役割到達。実行中だった agent 1 件は中断（ユーザーが再開予定）。戻し用バックアップは `*.bak-dab-git-*` と旧 staging フォルダ。
 - 通知の固定表示は API に無いので、サイドバーの常時表示行で代替。
 - 検証: typecheck 0、`npm test` 74/74（独立レビューの指摘 4 件を修正後）。隔離 Paseo（daemon 0.22.4）で Git URL（file://）からの install、ワンタッチ更新（実 Devin、3 turn）、役割の到達、sha 不一致時のエラー表示を確認。画面（サイドバー行・更新画面）の描画は未確認。
 
