@@ -25,10 +25,11 @@ npm test
 ## 3. Paseo への install（Git から）
 ```powershell
 Copy-Item "$env:USERPROFILE\.paseo\config.json" "$env:USERPROFILE\.paseo\config.json.bak-dab-$(Get-Date -Format yyyyMMdd-HHmmss)"
-paseo plugin install "https://github.com/akatuki0000/DevinACPBridge.git:plugin" --id devin-dab
+paseo plugin install --id devin-dab https://github.com/akatuki0000/DevinACPBridge.git:plugin
 paseo provider ls
 ```
-`plugin/` フォルダだけで動く（proxy は起動時に `<state>\runtime\` へ展開される）。
+Git URL は最後に置く。Windows 版 Paseo Desktop 0.22.4 では、URL の後ろに `--id` などのオプションを置くと、インストール要求を送らずに終了する場合がある。
+URL 末尾の `:plugin` は省略しない。`paseo-plugin.json` はリポジトリ直下ではなく `plugin/` にある。proxy は起動時に `<state>\runtime\` へ展開される。
 
 ## 4. 初回セットアップ（実 Devin、新規 session のみ）
 サイドバーの「DAB: 未設定」、または Settings の `Devin (DAB)` →「セットアップを実行」。

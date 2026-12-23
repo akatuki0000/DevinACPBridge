@@ -57,7 +57,8 @@
 `devin-dab` を使う agent が動いていない時に行う。設定・台帳・認定は状態ディレクトリにあり、そのまま使う。profile の provider ID は変わらない。
 ```powershell
 paseo plugin remove devin-dab
-paseo plugin install "https://github.com/akatuki0000/DevinACPBridge.git:plugin" --id devin-dab
+paseo plugin install --id devin-dab https://github.com/akatuki0000/DevinACPBridge.git:plugin
 paseo provider ls
 ```
+Windows 版 Paseo Desktop では Git URL を最後に置く（詳細は [導入手順](INSTALL.md)）。
 戻す場合は `paseo plugin remove devin-dab` の後、`paseo plugin install "$env:USERPROFILE\.devin-acp-bridge\plugin"`（旧 staging フォルダは残しておく）。
