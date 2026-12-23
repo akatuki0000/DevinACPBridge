@@ -22,7 +22,7 @@ type Session = {
   messages: Map<string, Message>; opened?: Ev<'session.opened'>; config?: Ev<'session.config'>; commands?: Ev<'session.commands'>;
 };
 /** What is left of a conversation right after a verified rewind. */
-type Rewound = { kept: Message[]; opened: Ev<'session.opened'>; config?: Ev<'session.config'>; commands?: Ev<'session.commands'>; timer: ReturnType<typeof setTimeout> };
+type Rewound = { kept: Message[]; ids: string[]; opened: Ev<'session.opened'>; config?: Ev<'session.config'>; commands?: Ev<'session.commands'>; timer: ReturnType<typeof setTimeout> };
 /** A session Paseo already considers open while the real one is still loading. `settled` resolves when the adapter has answered the real open. */
 type Opening = { requestId: string; kept: string[]; queue: ProviderInput[]; buffered: ProviderEvent[]; live: boolean; input: OpenInput; retries: number; sent: boolean; deadline?: ReturnType<typeof setTimeout>; settled: Promise<void>; settle: () => void };
 /** A Devin process Paseo no longer tracks. Until `end` returns null it may be alive, so its conversation must not be opened again. */
@@ -94,10 +94,11 @@ export function createRevertSupport() {
       const afterRevert = ({ sessionId, stepId }: { sessionId: string; stepId: unknown }) => {
         const s = sessions.get(sessionId); const persistence = s?.opened?.persistence; if (!s?.opened || !persistence) return;
         const all = [...s.messages.values()]; const at = all.findIndex((m) => m.stepId === stepId); const kept = all.slice(0, at);
+        const ids = [...s.steps.keys()].slice(0, [...s.steps.values()].indexOf(stepId as string));   // what a reload must report; includes messages the adapter shows no row for (image only)
         if (at < 0 || kept.some((m) => !m.stepId)) return;                 // not fully known: ordinary reopen
         const k = key(persistence); clearTimeout(rewound.get(k)?.timer);
         const timer = setTimeout(() => rewound.delete(k), QUICK_MS); timer.unref?.();
-        rewound.set(k, { kept, opened: s.opened, config: s.config, commands: s.commands, timer });
+        rewound.set(k, { kept, ids, opened: s.opened, config: s.config, commands: s.commands, timer });
       };
 
       /** End a process Paseo is done with; its conversation stays blocked until that is confirmed. */
@@ -108,10 +109,10 @@ export function createRevertSupport() {
           inner.send({ type: 'session.close', requestId, sessionId }).catch((err) => { closing.delete(requestId); const m = String((err as Error).message); done(/^Unknown (ACP )?session|does not exist|not found/i.test(m) ? null : m); });
         });
         const run = async (): Promise<string | null> => {
-          if (left.after) { const late = await Promise.race([left.after.then(() => false), pause(OPEN_MS).then(() => true)]); if (late) return 'Devin is still loading the conversation'; left.after = undefined; }
+          if (left.after) { const late = await Promise.race([left.after.then(() => false), pause(OPEN_MS).then(() => true)]); if (late) { void left.after.then(() => entry.end()); return 'Devin is still loading the conversation; if this persists, restart the Paseo daemon'; } left.after = undefined; }
           let error = await attempt();
           for (const ms of RETRY_MS) { if (error === null || closed) break; await pause(ms); error = await attempt(); }
-          if (error === null) { quiet.delete(sessionId); if (leftovers.get(k) === entry) leftovers.delete(k); }
+          if (error === null) { quiet.delete(sessionId); if (leftovers.get(k) === entry) { leftovers.delete(k); owned.delete(k); } }
           return error;
         };
         const entry = { end: () => left.running ??= run().finally(() => { left.running = undefined; }) };
@@ -141,7 +142,8 @@ export function createRevertSupport() {
           o.settle(); if (o.retries >= 1) return giveUp(sessionId, o, e.error.message, false);
           o.retries++; o.sent = false; return void pause(RETRY_MS[0]!).then(() => startReal(sessionId, o));
         }
-        if (e.type === 'session.runtime_failed' || e.type === 'session.closed') { o.settle(); return giveUp(sessionId, o, e.error?.message ?? 'the session ended', e.type === 'session.runtime_failed'); }
+        if (e.type === 'session.runtime_failed') return giveUp(sessionId, o, e.error.message, true);   // the adapter answers the open once it has cleaned up; only then is the process gone
+        if (e.type === 'session.closed') { o.settle(); return giveUp(sessionId, o, e.error?.message ?? 'the session ended', false); }
         const s = session(sessionId);
         if (e.type === 'session.opened') { s.opened = { ...e, capabilities: [...e.capabilities, ...extra] }; return; }
         if (e.type === 'timeline.item') return;                            // Paseo already has the replayed history
@@ -183,7 +185,7 @@ export function createRevertSupport() {
       const ended = (k: string): Promise<string | null> => leftovers.get(k)?.end() ?? Promise.resolve(null);
       const quickOpen = (input: OpenInput, r: Rewound) => {
         const id = input.sessionId; const s = session(id); s.emit = emit; mine.add(id); s.ready = true;
-        const o: Opening = { requestId: input.requestId, kept: [...r.kept.map((m) => m.event.item.type === 'user_message' ? m.event.item.messageId ?? m.event.item.id : '')], queue: [], buffered: [], live: false, input, retries: 0, sent: false, settled: Promise.resolve(), settle: () => {} };
+        const o: Opening = { requestId: input.requestId, kept: r.ids, queue: [], buffered: [], live: false, input, retries: 0, sent: false, settled: Promise.resolve(), settle: () => {} };
         opening.set(id, o);
         emit({ ...r.opened, requestId: input.requestId, sessionId: id, title: input.config.title, cwd: input.config.cwd });
         if (r.config) emit({ ...r.config, sessionId: id });
@@ -202,7 +204,7 @@ export function createRevertSupport() {
         if (input.type === 'session.open' && input.persistence) {
           const k = key(input.persistence); const r = rewound.get(k);
           if (r) { rewound.delete(k); clearTimeout(r.timer); if (input.history === 'replay') return quickOpen(input, r); }
-          if (leftovers.has(k)) return void ended(k).then((error) => { if (error !== null) return failInput(input, `DAB: the previous Devin process of this conversation did not end (${error}); try again`); return inner.send(input); }).catch((err) => failInput(input, String((err as Error).message)));
+          if (leftovers.has(k)) return void ended(k).then((error) => { if (error !== null) return failInput(input, `DAB: the previous Devin process of this conversation did not end (${error}). Try again; if this persists, restart the Paseo daemon`); return inner.send(input); }).catch((err) => failInput(input, String((err as Error).message)));
         }
         if (input.type === 'session.prompt') { const p = sessions.get(input.sessionId)?.opened?.persistence; if (p) rewound.delete(key(p)); }   // the conversation moved on
         if (input.type !== 'session.revert') return inner.send(input);
@@ -225,7 +227,11 @@ export function createRevertSupport() {
           return forward(input);
         },
         onEvent(l) { listeners.add(l); return () => { listeners.delete(l); }; },
-        async close() { closed = true; for (const o of opening.values()) clearTimeout(o.deadline); opening.clear(); leaving.clear(); for (const c of closing.values()) c.done('closing'); await inner.close(); off(); for (const id of quiet) for (const [k, l] of leftovers) if (owned.get(k) === id) { leftovers.delete(k); void l; } for (const id of mine) { clearTimeout(sessions.get(id)?.timer); sessions.delete(id); } listeners.clear(); },
+        async close() {
+          closed = true; for (const o of [...opening.values(), ...leaving.values()]) { clearTimeout(o.deadline); o.settle(); }
+          opening.clear(); leaving.clear(); for (const c of closing.values()) c.done('closing');
+          try { await inner.close(); } finally { off(); for (const k of owned.keys()) leftovers.delete(k); owned.clear(); for (const id of [...mine]) forget(id); listeners.clear(); }
+        },
       };
       return connection;
     } };

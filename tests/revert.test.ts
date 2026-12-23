@@ -120,13 +120,13 @@ test('a rewind Devin reports as done is checked against the messages that are le
 });
 
 /** A fake adapter under the wrapper: records inputs, lets the test decide when the real close/open happen. */
-async function rig() {
+async function rig(filled = true) {
   const { transformer, wrap } = createRevertSupport(); let fire: (e: any) => void = () => {}; const sent: any[] = [], got: any[] = [];
   const c = await wrap({ id: 'p', label: 'P', connect: async () => ({ version: 1, capabilities: [], send: async (i: any) => { sent.push(i); }, onEvent: (f: any) => { fire = f; return () => {}; }, close: async () => {} }) } as any).connect({ versions: [1], capabilities: ['session.revert.conversation'] });
   c.onEvent((e) => got.push(e)); const H = { version: 1, data: 'native' }; const say = (sid: string, m: string, params: any) => transformer.notification!({ method: m, params }, { sessionId: sid });
   const user = (sid: string, id: string) => { say(sid, '_dab/step', { id, stepId: 'st-' + id }); fire({ type: 'timeline.item', sessionId: sid, item: { type: 'user_message', id: 'i' + id, messageId: id, text: id } }); };
   const opened = (sid: string, requestId: string) => { fire({ type: 'session.opened', requestId, sessionId: sid, capabilities: ['x'], restoration: 'core', persistence: H, cwd: 'C:/x' }); fire({ type: 'session.config', sessionId: sid, config: { v: 1 } }); fire({ type: 'session.ready', requestId, sessionId: sid }); };
-  say('one', '_dab/ready', {}); user('one', 'a'); user('one', 'b'); user('one', 'c'); opened('one', 'o1');
+  say('one', '_dab/ready', {}); if (filled) { user('one', 'a'); user('one', 'b'); user('one', 'c'); opened('one', 'o1'); }
   const rewind = async (token = 'st-c') => { await c.send({ type: 'session.revert', requestId: 'r', sessionId: 'one', token, scope: 'conversation' }); fire({ type: 'request.completed', requestId: 'r' }); };
   const open = () => c.send({ type: 'session.open', requestId: 'o2', sessionId: 'two', config: { cwd: 'C:/x' }, persistence: H, history: 'replay' } as any);
   const tick = () => new Promise((r) => setTimeout(r, 0)); const since = () => got.splice(0);
@@ -189,4 +189,17 @@ test('reopen behind the scenes: closing while it is still opening is answered at
 test('reopen behind the scenes: a kept message without text (image only) is not a mismatch', async () => {
   const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.closed(); await r.tick(); r.since();
   r.say('two', '_dab/step', { id: 'a', stepId: 'st-a' }); r.user('two', 'b'); r.opened('two', 'o2'); assert.ok(!r.since().some((e) => e.type === 'session.runtime_failed'));
+});
+
+test('reopen behind the scenes: an image-only message known only from the reloaded history is not a mismatch', async () => {
+  const r = await rig(false); r.user('one', 'a'); r.say('one', '_dab/step', { id: 'img', stepId: 'st-img' }); r.user('one', 'c'); r.opened('one', 'o1');
+  await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.closed(); await r.tick(); r.since();
+  r.user('two', 'a'); r.say('two', '_dab/step', { id: 'img', stepId: 'st-img' }); r.opened('two', 'o2'); assert.ok(!r.since().some((e) => e.type === 'session.runtime_failed'));
+});
+
+test('reopen behind the scenes: after a crash while opening, the next open waits for the adapter to finish cleaning up', async () => {
+  const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.closed(); await r.tick();
+  r.fire({ type: 'session.runtime_failed', sessionId: 'two', error: { message: 'crash' } }); await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' });
+  void r.c.send({ type: 'session.open', requestId: 'o3', sessionId: 'three', config: { cwd: 'C:/x' }, persistence: r.H, history: 'replay' } as any); await r.tick(); assert.equal(r.sent.at(-1).requestId, 'o2');
+  r.fire({ type: 'request.failed', requestId: 'o2', error: { message: 'crash' } }); await r.tick(); r.closed('Unknown session: two'); await r.tick(); assert.notEqual(r.sent.at(-1).requestId, 'o2');
 });
