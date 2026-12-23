@@ -130,7 +130,8 @@ async function rig() {
   const rewind = async (token = 'st-c') => { await c.send({ type: 'session.revert', requestId: 'r', sessionId: 'one', token, scope: 'conversation' }); fire({ type: 'request.completed', requestId: 'r' }); };
   const open = () => c.send({ type: 'session.open', requestId: 'o2', sessionId: 'two', config: { cwd: 'C:/x' }, persistence: H, history: 'replay' } as any);
   const tick = () => new Promise((r) => setTimeout(r, 0)); const since = () => got.splice(0);
-  return { c, fire, sent, got, say, user, opened, rewind, open, tick, since };
+  const closed = (error?: string) => { const requestId = sent.filter((i) => i.type === 'session.close').at(-1).requestId; fire(error ? { type: 'request.failed', requestId, error: { message: error } } : { type: 'request.completed', requestId }); };
+  return { H, closed, c, fire, sent, got, say, user, opened, rewind, open, tick, since };
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ask = (id: string) => ({ type: 'session.prompt', sessionId: 'two', prompt: { clientMessageId: id } }) as any;
@@ -141,14 +142,14 @@ test('reopen behind the scenes: close and open are answered at once; the real op
   await r.open(); const shown = r.since(); assert.deepEqual(shown.map((e) => e.type), ['session.opened', 'session.config', 'timeline.item', 'timeline.item', 'session.ready']);
   assert.deepEqual(shown.filter((e) => e.item).map((e) => [e.item.messageId, e.item.revertToken]), [['a', 'st-a'], ['b', 'st-b']]); assert.ok(shown.every((e) => e.sessionId === 'two')); assert.equal(shown[0].requestId, 'o2');
   await r.c.send(ask('p1')); await r.c.send(ask('p2')); await r.tick(); assert.ok(!r.sent.some((i) => i.type === 'session.open'), 'two processes must never hold one Devin session');
-  r.fire({ type: 'session.closed', sessionId: 'one' }); r.fire({ type: 'request.completed', requestId: 'c1' }); await r.tick(); assert.equal(r.sent.at(-1).type, 'session.open'); assert.equal(r.since().length, 0);
+  r.fire({ type: 'session.closed', sessionId: 'one' }); r.closed(); await r.tick(); assert.equal(r.sent.at(-1).type, 'session.open'); assert.equal(r.since().length, 0);
   r.say('two', '_dab/ready', {}); r.user('two', 'a'); r.user('two', 'b'); r.opened('two', 'o2'); void r.c.send(ask('p3')); await r.tick();
   assert.deepEqual(r.sent.filter((i) => i.type === 'session.prompt').map((i) => i.prompt.clientMessageId), ['p1', 'p2', 'p3']); assert.ok(!r.since().some((e) => ['session.opened', 'session.ready', 'timeline.item'].includes(e.type)), 'nothing is shown twice');
 });
 
 test('reopen behind the scenes: a failure or a mismatch ends the session visibly, fails queued input, and the later close is answered', async () => {
   for (const how of ['failed', 'mismatch']) {
-    const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); await r.c.send(ask('p1')); r.fire({ type: 'request.completed', requestId: 'c1' }); await r.tick(); r.since();
+    const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); await r.c.send(ask('p1')); r.closed(); await r.tick(); r.since();
     if (how === 'failed') { const fail = () => r.fire({ type: 'request.failed', requestId: 'o2', error: { message: 'boom' } }); fail(); assert.equal(r.since().length, 0, 'one silent retry'); await wait(1100); assert.equal(r.sent.at(-1).type, 'session.open'); fail(); } else { r.user('two', 'a'); r.user('two', 'b'); r.user('two', 'c'); r.opened('two', 'o2'); }
     const e = r.since(); assert.equal(e[0].type, 'session.runtime_failed'); assert.match(e[0].error.message, /Reload the agent/); assert.equal(e[1].result.type, 'failed'); assert.ok(!r.sent.some((i) => i.type === 'session.prompt'));
     await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' }); assert.deepEqual(r.since().map((x) => x.type), ['session.closed', 'request.completed']);
@@ -163,7 +164,29 @@ test('ordinary path when anything is unknown: no rewind, unknown target, or a fa
 
 test('reopen behind the scenes: a close that fails is retried; the new process is never started while the old one may live', async () => {
   const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.since();
-  const last = () => r.sent.at(-1); r.fire({ type: 'request.failed', requestId: 'c1', error: { message: 'taskkill' } }); await wait(1100); assert.equal(last().type, 'session.close'); assert.notEqual(last().requestId, 'c1');
-  r.fire({ type: 'request.failed', requestId: last().requestId, error: { message: 'taskkill' } }); await wait(3100); r.fire({ type: 'request.failed', requestId: last().requestId, error: { message: 'taskkill' } }); await r.tick();
+  const n = () => r.sent.filter((i) => i.type === 'session.close').length; assert.equal(n(), 1); r.closed('taskkill'); await wait(1100); assert.equal(n(), 2);
+  r.closed('taskkill'); await wait(3100); assert.equal(n(), 3); r.closed('taskkill'); await r.tick();
   assert.ok(!r.sent.some((i) => i.type === 'session.open')); assert.match(r.since()[0].error.message, /did not end: taskkill/);
+  // the reload that follows must end the old process first, too
+  await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' }); void r.c.send({ type: 'session.open', requestId: 'o3', sessionId: 'three', config: { cwd: 'C:/x' }, persistence: r.H, history: 'replay' } as any); await r.tick();
+  assert.equal(n(), 4); assert.ok(!r.sent.some((i) => i.type === 'session.open')); r.closed(); await r.tick(); assert.equal(r.sent.at(-1).requestId, 'o3');
+});
+
+test('reopen behind the scenes: after a mismatch, a reload waits until the mismatching process has ended', async () => {
+  const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.closed(); await r.tick();
+  r.user('two', 'a'); r.opened('two', 'o2'); await r.tick(); await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' });
+  void r.c.send({ type: 'session.open', requestId: 'o3', sessionId: 'three', config: { cwd: 'C:/x' }, persistence: r.H, history: 'replay' } as any); await r.tick(); assert.equal(r.sent.at(-1).type, 'session.close'); assert.equal(r.sent.at(-1).sessionId, 'two');
+  r.closed(); await r.tick(); assert.equal(r.sent.at(-1).requestId, 'o3');
+});
+
+test('reopen behind the scenes: closing while it is still opening is answered at once and the half-open process is ended before the next open', async () => {
+  const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.closed(); await r.tick(); await r.c.send(ask('p1')); r.since();
+  await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' }); assert.deepEqual(r.since().map((e) => e.type), ['session.prompt_result', 'session.closed', 'request.completed']);
+  void r.c.send({ type: 'session.open', requestId: 'o3', sessionId: 'three', config: { cwd: 'C:/x' }, persistence: r.H, history: 'replay' } as any); await r.tick(); assert.equal(r.sent.at(-1).requestId, 'o2', 'the adapter cannot close a session it is still loading');
+  r.opened('two', 'o2'); await r.tick(); assert.equal(r.sent.at(-1).type, 'session.close'); r.closed(); await r.tick(); assert.equal(r.sent.at(-1).requestId, 'o3'); assert.equal(r.since().length, 0);
+});
+
+test('reopen behind the scenes: a kept message without text (image only) is not a mismatch', async () => {
+  const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.closed(); await r.tick(); r.since();
+  r.say('two', '_dab/step', { id: 'a', stepId: 'st-a' }); r.user('two', 'b'); r.opened('two', 'o2'); assert.ok(!r.since().some((e) => e.type === 'session.runtime_failed'));
 });
