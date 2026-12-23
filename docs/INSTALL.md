@@ -45,8 +45,7 @@ Copy-Item "$env:USERPROFILE\.paseo\config.json" "$env:USERPROFILE\.paseo\config.
 paseo plugin install "https://github.com/akatuki0000/DevinACPBridge.git:plugin" --id devin-dab
 paseo provider ls
 ```
-`plugin/` フォルダだけで動く（proxy は起動時に `<state>\runtime\` へ展開される）。private リポジトリなので、daemon を動かすユーザーの git 認証で取得できる必要がある（GitHub からの取得は未確認。隔離環境で確認したのは `file://` の Git URL）。
-取得できない場合は、clone したフォルダの `plugin` を `paseo plugin install <clone>\plugin` で入れる。
+`plugin/` フォルダだけで動く（proxy は起動時に `<state>\runtime\` へ展開される）。GitHub の URL からの install は隔離環境で確認済み。
 
 ## 5. 認定（実 Devin、新規 session のみ）
 Paseo のサイドバー「DAB: 要更新」→「更新を実行」。署名を確認し、provider ごとに 3 turn 試して、合格した場合だけ `dab.json` の `sha256` と認定を書く。

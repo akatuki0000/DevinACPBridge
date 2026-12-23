@@ -8,6 +8,7 @@ Paseo User Agent Profile の役割指示を Devin（ACP）へ確実に届ける�
 ## 2026-12-23 の方針と状態
 - 方針: 認定（fail-closed）は維持。`plugin/` 単体で Git 配布（proxy は同梱し、起動時に状態ディレクトリへ展開）。Devin 更新はユーザー操作のワンタッチ更新。
 - connector 方式（plugin プロセス内で中継）は不採用: Paseo の agent ごとの env と cwd が `devin` に渡らないため。
+- 公開: akatuki0000/DevinACPBridge（public、履歴を作り直して公開）。旧履歴は DevinACPBridge-private（private、ローカルは `private-history` ブランチ）。`private-history` を public へ push しないこと。GitHub URL からの install は隔離環境で確認済み。
 - 通知の固定表示は API に無いので、サイドバーの常時表示行で代替。
 - 検証: typecheck 0、`npm test` 74/74（独立レビューの指摘 4 件を修正後）。隔離 Paseo（daemon 0.22.4）で Git URL（file://）からの install、ワンタッチ更新（実 Devin、3 turn）、役割の到達、sha 不一致時のエラー表示を確認。画面（サイドバー行・更新画面）の描画は未確認。
 
