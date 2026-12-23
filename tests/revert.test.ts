@@ -132,6 +132,7 @@ async function rig() {
   const tick = () => new Promise((r) => setTimeout(r, 0)); const since = () => got.splice(0);
   return { c, fire, sent, got, say, user, opened, rewind, open, tick, since };
 }
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ask = (id: string) => ({ type: 'session.prompt', sessionId: 'two', prompt: { clientMessageId: id } }) as any;
 
 test('reopen behind the scenes: close and open are answered at once; the real open waits for the real close; queued input keeps its order', async () => {
@@ -148,7 +149,7 @@ test('reopen behind the scenes: close and open are answered at once; the real op
 test('reopen behind the scenes: a failure or a mismatch ends the session visibly, fails queued input, and the later close is answered', async () => {
   for (const how of ['failed', 'mismatch']) {
     const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); await r.c.send(ask('p1')); r.fire({ type: 'request.completed', requestId: 'c1' }); await r.tick(); r.since();
-    if (how === 'failed') r.fire({ type: 'request.failed', requestId: 'o2', error: { message: 'boom' } }); else { r.user('two', 'a'); r.user('two', 'b'); r.user('two', 'c'); r.opened('two', 'o2'); }
+    if (how === 'failed') { const fail = () => r.fire({ type: 'request.failed', requestId: 'o2', error: { message: 'boom' } }); fail(); assert.equal(r.since().length, 0, 'one silent retry'); await wait(1100); assert.equal(r.sent.at(-1).type, 'session.open'); fail(); } else { r.user('two', 'a'); r.user('two', 'b'); r.user('two', 'c'); r.opened('two', 'o2'); }
     const e = r.since(); assert.equal(e[0].type, 'session.runtime_failed'); assert.match(e[0].error.message, /Reload the agent/); assert.equal(e[1].result.type, 'failed'); assert.ok(!r.sent.some((i) => i.type === 'session.prompt'));
     await r.c.send({ type: 'session.close', requestId: 'c2', sessionId: 'two' }); assert.deepEqual(r.since().map((x) => x.type), ['session.closed', 'request.completed']);
   }
@@ -158,4 +159,11 @@ test('ordinary path when anything is unknown: no rewind, unknown target, or a fa
   for (const prep of [async () => {}, async (r: any) => r.rewind('st-?'), async (r: any) => { await r.c.send({ type: 'session.revert', requestId: 'r', sessionId: 'one', token: 'st-c', scope: 'conversation' }); r.fire({ type: 'request.failed', requestId: 'r', error: { message: 'no' } }); }]) {
     const r = await rig(); await prep(r); r.since(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); assert.equal(r.since().length, 0); assert.equal(r.sent.at(-1).type, 'session.close'); await r.open(); assert.equal(r.since().length, 0); assert.equal(r.sent.at(-1).type, 'session.open');
   }
+});
+
+test('reopen behind the scenes: a close that fails is retried; the new process is never started while the old one may live', async () => {
+  const r = await rig(); await r.rewind(); await r.c.send({ type: 'session.close', requestId: 'c1', sessionId: 'one' }); await r.open(); r.since();
+  const last = () => r.sent.at(-1); r.fire({ type: 'request.failed', requestId: 'c1', error: { message: 'taskkill' } }); await wait(1100); assert.equal(last().type, 'session.close'); assert.notEqual(last().requestId, 'c1');
+  r.fire({ type: 'request.failed', requestId: last().requestId, error: { message: 'taskkill' } }); await wait(3100); r.fire({ type: 'request.failed', requestId: last().requestId, error: { message: 'taskkill' } }); await r.tick();
+  assert.ok(!r.sent.some((i) => i.type === 'session.open')); assert.match(r.since()[0].error.message, /did not end: taskkill/);
 });

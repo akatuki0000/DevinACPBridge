@@ -11,6 +11,7 @@ import type { AcpTransformer } from '@getpaseo/plugin/server/acp';
 const SETTING = 'dab.revert';
 const HOLD_MS = 3000;
 const QUICK_MS = 30_000;
+const RETRY_MS = [1000, 3000];                                            // a busy Windows can fail to end or start a process in time
 type Ev<T extends ProviderEvent['type']> = Extract<ProviderEvent, { type: T }>;
 type ItemEvent = Ev<'timeline.item'>;
 type OpenInput = Extract<ProviderInput, { type: 'session.open' }>;
@@ -19,10 +20,10 @@ type Session = {
   ready: boolean; held: ProviderEvent[] | null; timer?: ReturnType<typeof setTimeout>; items: Map<string, ItemEvent>; steps: Map<string, string>; emit: (e: ProviderEvent) => void;
   messages: Map<string, Message>; opened?: Ev<'session.opened'>; config?: Ev<'session.config'>; commands?: Ev<'session.commands'>;
 };
-/** What is left of a conversation right after a verified rewind; `closed` settles when its old process is gone. */
-type Rewound = { kept: Message[]; opened: Ev<'session.opened'>; config?: Ev<'session.config'>; commands?: Ev<'session.commands'>; closed: Promise<void>; timer: ReturnType<typeof setTimeout> };
+/** What is left of a conversation right after a verified rewind; `closed` settles with null when its old process is gone, or with why it is not. */
+type Rewound = { kept: Message[]; opened: Ev<'session.opened'>; config?: Ev<'session.config'>; commands?: Ev<'session.commands'>; closed: Promise<string | null>; timer: ReturnType<typeof setTimeout> };
 /** A session Paseo already considers open while the real one is still loading. */
-type Opening = { requestId: string; kept: string[]; seen: string[]; queue: ProviderInput[]; buffered: ProviderEvent[]; live: boolean };
+type Opening = { requestId: string; kept: string[]; seen: string[]; queue: ProviderInput[]; buffered: ProviderEvent[]; live: boolean; input: OpenInput; retries: number };
 
 export function createRevertSupport() {
   const sessions = new Map<string, Session>();
@@ -59,8 +60,10 @@ export function createRevertSupport() {
       const extra = ['session.revert.conversation', 'session.revert.both'].filter((c) => request.capabilities.includes(c));
       const listeners = new Set<(e: ProviderEvent) => void>(); const mine = new Set<string>();
       const reverting = new Map<string, { sessionId: string; stepId: unknown }>();   // by request id
-      const closing = new Map<string, { sessionId: string; done: () => void }>();      // real closes Paseo no longer waits for, by request id
+      const closing = new Map<string, { sessionId: string; done: (error: string | null) => void }>();      // real closes Paseo no longer waits for, by request id
       const opening = new Map<string, Opening>();                                      // by session id
+      const quiet = new Set<string>();                                                 // Paseo was told these are closed
+      const pause = (ms: number) => new Promise<void>((r) => { setTimeout(r, ms).unref?.(); });
       const dead = new Set<string>();                                                  // failed behind Paseo's back: the adapter does not know them (any more)
       let closed = false; let serial = 0;
       const toHost = (e: ProviderEvent) => { for (const l of listeners) l(e); };
@@ -88,7 +91,7 @@ export function createRevertSupport() {
         if (at < 0 || kept.some((m) => !m.stepId)) return;                 // not fully known: ordinary reopen
         const k = key(persistence); clearTimeout(rewound.get(k)?.timer);
         const timer = setTimeout(() => rewound.delete(k), QUICK_MS); timer.unref?.();
-        rewound.set(k, { kept, opened: s.opened, config: s.config, commands: s.commands, closed: Promise.resolve(), timer });
+        rewound.set(k, { kept, opened: s.opened, config: s.config, commands: s.commands, closed: Promise.resolve(null), timer });
       };
 
       const giveUp = (sessionId: string, o: Opening, message: string) => {
@@ -96,11 +99,15 @@ export function createRevertSupport() {
         toHost({ type: 'session.runtime_failed', sessionId, error: { message: `DAB: the conversation was rewound, but reopening it failed (${message}). Reload the agent before continuing.` } });
         for (const i of o.queue) failInput(i, 'DAB: the session could not be reopened after the rewind; reload the agent');
       };
-      const dropReal = (sessionId: string) => { const requestId = `dab-close-${++serial}`; closing.set(requestId, { sessionId, done: () => {} }); void inner.send({ type: 'session.close', requestId, sessionId }).catch(() => closing.delete(requestId)); };
+      const dropReal = (sessionId: string) => { const requestId = `dab-close-${++serial}`; quiet.add(sessionId); closing.set(requestId, { sessionId, done: () => { quiet.delete(sessionId); } }); void inner.send({ type: 'session.close', requestId, sessionId }).catch(() => closing.delete(requestId)); };
 
       /** Events of a session whose open Paseo has already been told about. */
       const whileOpening = (sessionId: string, o: Opening, e: ProviderEvent) => {
-        if (e.type === 'request.failed') return giveUp(sessionId, o, e.error.message);
+        if (e.type === 'request.failed') {
+          if (o.retries >= 1) return giveUp(sessionId, o, e.error.message);
+          o.retries++; o.seen = []; o.buffered = [];
+          return void pause(RETRY_MS[0]!).then(() => { if (!closed && opening.get(sessionId) === o) inner.send(o.input).catch((err) => giveUp(sessionId, o, String((err as Error).message))); });
+        }
         if (e.type === 'session.runtime_failed' || e.type === 'session.closed') return giveUp(sessionId, o, e.error?.message ?? 'the session ended');
         const s = session(sessionId);
         if (e.type === 'session.opened') { s.opened = { ...e, capabilities: [...e.capabilities, ...extra] }; return; }
@@ -114,12 +121,12 @@ export function createRevertSupport() {
 
       const route = (event: ProviderEvent) => {
         const requestId = 'requestId' in event ? event.requestId : undefined;
-        if (requestId !== undefined && closing.has(requestId) && (event.type === 'request.completed' || event.type === 'request.failed')) { const c = closing.get(requestId)!; closing.delete(requestId); c.done(); return; }
+        if (requestId !== undefined && closing.has(requestId) && (event.type === 'request.completed' || event.type === 'request.failed')) { const c = closing.get(requestId)!; closing.delete(requestId); c.done(event.type === 'request.failed' ? event.error.message : null); return; }
         if (requestId !== undefined && reverting.has(requestId)) { const r = reverting.get(requestId)!; reverting.delete(requestId); if (event.type === 'request.completed') afterRevert(r); }
         if (event.type === 'request.failed') for (const [id, o] of opening) if (!o.live && o.requestId === event.requestId) return whileOpening(id, o, event);
         if (!('sessionId' in event) || typeof event.sessionId !== 'string') return emit(event);
         const o = opening.get(event.sessionId); if (o && !o.live) return whileOpening(event.sessionId, o, event);
-        if ([...closing.values()].some((c) => c.sessionId === event.sessionId)) return;       // Paseo was told this session is closed
+        if (quiet.has(event.sessionId)) return;       // Paseo was told this session is closed
         const s = session(event.sessionId); s.emit = emit; mine.add(event.sessionId);
         if (event.type === 'session.closed') { flush(s); sessions.delete(event.sessionId); mine.delete(event.sessionId); return emit(event); }
         if (s.held && event.type === 'timeline.item' && event.item.type === 'user_message') flush(s);   // never attach a later prompt's id to an earlier message
@@ -135,23 +142,30 @@ export function createRevertSupport() {
 
       const quickClose = (input: Extract<ProviderInput, { type: 'session.close' }>, r: Rewound) => {
         const s = session(input.sessionId); flush(s);
-        r.closed = new Promise((done) => {
-          closing.set(input.requestId, { sessionId: input.sessionId, done });
-          inner.send(input).catch(() => { closing.delete(input.requestId); done(); });
+        const attempt = (requestId: string) => new Promise<string | null>((done) => {
+          closing.set(requestId, { sessionId: input.sessionId, done });
+          inner.send({ ...input, requestId }).catch((err) => { closing.delete(requestId); done(String((err as Error).message)); });
         });
+        quiet.add(input.sessionId);
+        r.closed = (async () => {
+          let error = await attempt(input.requestId);
+          for (const ms of RETRY_MS) { if (error === null || closed) break; await pause(ms); error = await attempt(`dab-close-${++serial}`); }
+          if (error === null) quiet.delete(input.sessionId);
+          return error;
+        })();
         sessions.delete(input.sessionId); mine.delete(input.sessionId);
         toHost({ type: 'session.closed', sessionId: input.sessionId }); toHost({ type: 'request.completed', requestId: input.requestId });
       };
       const quickOpen = (input: OpenInput, r: Rewound) => {
         const id = input.sessionId; const s = session(id); s.emit = emit; mine.add(id); s.ready = true;
-        const o: Opening = { requestId: input.requestId, kept: [...r.kept.map((m) => m.event.item.type === 'user_message' ? m.event.item.messageId ?? m.event.item.id : '')], seen: [], queue: [], buffered: [], live: false };
+        const o: Opening = { requestId: input.requestId, kept: [...r.kept.map((m) => m.event.item.type === 'user_message' ? m.event.item.messageId ?? m.event.item.id : '')], seen: [], queue: [], buffered: [], live: false, input, retries: 0 };
         opening.set(id, o);
         emit({ ...r.opened, requestId: input.requestId, sessionId: id, title: input.config.title, cwd: input.config.cwd });
         if (r.config) emit({ ...r.config, sessionId: id });
         for (const m of r.kept) { const { clientMessageId: _, ...item } = m.event.item as typeof m.event.item & { clientMessageId?: string }; emit(withToken({ ...m.event, sessionId: id, item } as ItemEvent, m.stepId!)); }
         if (r.commands) emit({ ...r.commands, sessionId: id });
         emit({ type: 'session.ready', requestId: input.requestId, sessionId: id });
-        void r.closed.then(() => closed ? undefined : inner.send(input)).catch((err) => { if (opening.has(id)) giveUp(id, o, String((err as Error).message)); });
+        void r.closed.then((error) => { if (closed) return undefined; if (error !== null) throw new Error(`the previous process did not end: ${error}`); return inner.send(input); }).catch((err) => { if (opening.has(id)) giveUp(id, o, String((err as Error).message)); });
       };
 
       const forward = async (input: ProviderInput): Promise<void> => {
@@ -181,7 +195,7 @@ export function createRevertSupport() {
           return forward(input);
         },
         onEvent(l) { listeners.add(l); return () => { listeners.delete(l); }; },
-        async close() { closed = true; opening.clear(); for (const c of closing.values()) c.done(); await inner.close(); off(); for (const id of mine) { clearTimeout(sessions.get(id)?.timer); sessions.delete(id); } listeners.clear(); },
+        async close() { closed = true; opening.clear(); for (const c of closing.values()) c.done('closing'); await inner.close(); off(); for (const id of mine) { clearTimeout(sessions.get(id)?.timer); sessions.delete(id); } listeners.clear(); },
       };
       return connection;
     } };
