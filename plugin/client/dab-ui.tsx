@@ -1,4 +1,4 @@
-import { useRpc, type PluginScreenProps, type PluginSidebarItemProps } from '@getpaseo/plugin/client';
+import { useRpc, type PluginSidebarItemProps, type PluginSurfaceProps } from '@getpaseo/plugin/client';
 import { SidebarRow } from '@getpaseo/plugin/client/ui';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Pressable, ScrollView, Text, View } from 'react-native';
@@ -17,7 +17,7 @@ export function DabSidebarItem({ openScreen, currentScreen }: PluginSidebarItemP
   return <SidebarRow icon="TriangleAlert" label={label} active={currentScreen?.screenId === 'dab'} onPress={() => openScreen({ screenId: 'dab' })} />;
 }
 
-export function DabScreen({ theme, layout }: PluginScreenProps) {
+export function DabScreen({ theme, layout }: PluginSurfaceProps) {
   const query = useDabStatus();
   const startUpdate = useRpc(updateRpc);
   const update = useMutation({ mutationFn: () => startUpdate({}), onSettled: () => { void query.refetch(); } });
