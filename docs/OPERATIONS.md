@@ -27,7 +27,7 @@
 - `agent sha256 mismatch … refusing to start`（終了コード 3）→ Devin の exe が更新された。§4 へ。
 - `did not initialize` → 起動 30 秒超過（既定。`DAB_STARTUP_TIMEOUT_MS` で調整）。
 - 認定や経路の問題では、profile なしの agent は素通し。ただし **exe の sha256 が固定値と違う場合は、profile の有無に関係なく `devin-dab` 系の全 session が起動しない**。
-- 更新が必要な間は、サイドバーに「DAB: 要更新」が出続け（解消すると消える）、通知も 1 回送る。通知そのものの表示時間は Paseo と OS が決め、固定表示の指定はできない。
+- 更新が必要な間は、サイドバーに「DAB: 要更新」（設定が無ければ「DAB: 未設定」）が出続け（解消すると消える）、通知も 1 回送る。通知そのものの表示時間は Paseo と OS が決め、固定表示の指定はできない。
 
 ## 4. 今後の更新
 | きっかけ | やること |

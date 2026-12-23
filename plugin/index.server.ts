@@ -35,7 +35,7 @@ export default function contribute(server: PluginServerContext) {
   const runtime = materialize(state);
   // An explicit DAB_CONFIG is passed as-is (the proxy fails loudly if it is missing). Without it, the default file is used only if it exists.
   const main = mainConfig(state);
-  const configArgs: string[] = process.env.DAB_CONFIG || existsSync(main) ? ['--config', main] : [];
+  const configArgs: string[] = [process.env.DAB_CONFIG ? '--config' : '--config-if-exists', main];   // first-time setup creates the file after this point
   const review = reviewConfig(state);
   server.registerProvider(runAcpProvider({
     id: DAB_PROVIDER_ID,

@@ -81,3 +81,26 @@ test('update: refuses while another live process holds the lock; a lock of a dea
 test('status follows DAB_CONFIG like the provider does', () => {
   assert.equal(targets('C:/s', { DAB_CONFIG: fileURLToPath(import.meta.url) })[0]!.config, fileURLToPath(import.meta.url));
 });
+
+test('first-time setup: status says not_configured; a failed trial writes no config; success creates it with the pin', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'dab-first-'));
+  const locate = () => ({ exe: process.execPath, args: [join(root, 'tests/mock-agent.mjs')] });
+  try {
+    assert.equal((await checkAll(d))[0]!.state, 'not_configured');
+    assert.equal(await runUpdate({ ...deps(d, false), locate }), false);
+    assert.ok(!existsSync(join(d, 'dab.json')) && !existsSync(join(d, 'ledger', 'certs.real.json')));
+    assert.equal(await runUpdate({ ...deps(d, true), locate }), true);
+    const cfg = JSON.parse(readFileSync(join(d, 'dab.json'), 'utf8'));
+    assert.equal(cfg.allowFirstPrompt, true); assert.match(cfg.agent.sha256, /^[0-9a-f]{64}$/);
+    assert.equal((await checkAll(d))[0]!.state, 'ok');
+    assert.ok(!readdirSync(d).some((f) => f.includes('.bak-') || f.includes('.candidate.')));
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
+
+test('the notification says what to do before the detail', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'dab-note-')); const sent: any[] = [];
+  try {
+    await createController({ stateDir: d, recertify }, { send: async (i: any) => { sent.push(i); return { status: 'sent', notificationId: 'n' }; } }).watch();
+    assert.match(sent[0].body, /^サイドバーの DAB の行からセットアップ/);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});

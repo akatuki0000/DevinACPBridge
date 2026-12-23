@@ -75,8 +75,9 @@ const isObj0 = (x: unknown): boolean => typeof x === 'object' && x !== null && !
 const fail = (msg: string, code = 3) => { process.stderr.write(`DAB: ${msg}\n`); return code; };
 
 export async function main(argv: string[]): Promise<number> {
-  const ci = argv.indexOf('--config'); const sep = argv.indexOf('--');
-  let cfg; try { cfg = loadConfig(ci >= 0 ? argv[ci + 1] : undefined); } catch (e) { return fail(String((e as Error).message)); }
+  const ci = argv.indexOf('--config'); const oi = argv.indexOf('--config-if-exists'); const sep = argv.indexOf('--');
+  const optional = oi >= 0 && existsSync(argv[oi + 1] ?? '') ? argv[oi + 1] : undefined;
+  let cfg; try { cfg = loadConfig(ci >= 0 ? argv[ci + 1] : optional); } catch (e) { return fail(String((e as Error).message)); }
   const agentArgv = sep >= 0 && argv.length > sep + 1 ? argv.slice(sep + 1) : [cfg.agent.exe, ...cfg.agent.args];
   const exe = resolveExe(agentArgv[0]!);
   if (!exe) return fail(`agent "${agentArgv[0]}" not found (PATH lookup supports .exe only)`, 127);

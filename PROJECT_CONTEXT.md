@@ -11,7 +11,7 @@ Paseo User Agent Profile の役割指示を Devin（ACP）へ確実に届ける�
 - 公開: akatuki0000/DevinACPBridge（public、履歴を作り直して公開）。旧履歴は DevinACPBridge-private（private、ローカルは `private-history` ブランチ）。`private-history` を public へ push しないこと。GitHub URL からの install は隔離環境で確認済み。
 - 本番移行（2026-12-23）: provider 2 件 available、状態判定 ok、各 1 turn で役割到達。実行中だった agent 1 件は中断（ユーザーが再開予定）。戻し用バックアップは `*.bak-dab-git-*` と旧 staging フォルダ。
 - 実更新の確認（2026-12-23）: Devin 3000.17.1027 → 3000.18.1002。設定画面の「更新が必要」、サイドバー行、Windows 通知を確認し、ワンタッチ更新は 2 provider とも合格（約 70 秒）。期限 2027-01-22。更新中の実行中 agent の挙動は未確認。
-- 残課題: 通知本文が途中で切れ案内が見えない／`dab.json` が無い新規環境の初回セットアップが無い／サイドバー設定の項目名が常に「DAB: 要更新」。
+- 改善 3 件（通知の本文順、初回セットアップ、サイドバー設定の項目名「DAB」）を実装。試験 77/77、隔離 Paseo で未設定→セットアップ→役割到達を実 Devin で確認。画面の文言は未確認。
 - 通知の固定表示は API に無いので、サイドバーの常時表示行で代替。
 - 検証: typecheck 0、`npm test` 74/74（独立レビューの指摘 4 件を修正後）。隔離 Paseo（daemon 0.22.4）で Git URL（file://）からの install、ワンタッチ更新（実 Devin、3 turn）、役割の到達、sha 不一致時のエラー表示を確認。画面（サイドバー行・更新画面）の描画は未確認。
 

@@ -1,7 +1,7 @@
 # DAB 導入手順（新規環境向け）
 
 動作確認済みの環境: Windows 11 / Paseo 0.22.x / Devin CLI `affogato@3000.17.1027` / Node 24。
-`<user>` は自分の Windows ユーザー名に読み替える。**本番の Paseo 設定を変更するのは 4・8 のみ**。
+`<user>` は自分の Windows ユーザー名に読み替える。**本番の Paseo 設定を変更するのは 3・8 のみ**。
 
 ## 0. 前提
 - Paseo 0.22.x（plugin 要件は `>=0.22.0 <0.23.0`）と Devin CLI（`devin.exe`）が導入済み。
@@ -22,38 +22,23 @@ npm test
 `C:\Users\<user>\.devin-acp-bridge` を使う（`DAB_STATE_DIR` で変更可）。
 **`%LOCALAPPDATA%` / `%APPDATA%` 配下には置かない**（Claude デスクトップアプリ経由で作ると、アプリ専用のコピーになり Paseo から見えない）。
 
-## 3. 設定ファイル `dab.json`
-`fixtures/dab.example.json` を `<state>\dab.json` にコピーして編集する。
-```json
-{
-  "ledgerDir": "C:\\Users\\<user>\\.devin-acp-bridge\\ledger",
-  "policy": "AUTO",
-  "allowFirstPrompt": true,
-  "deliveryOwner": "dab",
-  "agent": { "exe": "C:\\...\\devin.exe", "args": ["acp"], "sha256": "<下記で取得した値>" }
-}
-```
-```powershell
-(Get-FileHash "C:\...\devin.exe" -Algorithm SHA256).Hash.ToLower()
-```
-- `deliveryOwner`: 他の plugin が初回 prompt に役割を注入している場合は `"external"`（二重注入を避ける）。無ければ `"dab"`。
-- `agent.sha256` は固定値。Devin が更新されて exe が変わると起動を拒否する（意図的に人が更新して再認定する）。
-
-## 4. Paseo への install（Git から）
+## 3. Paseo への install（Git から）
 ```powershell
 Copy-Item "$env:USERPROFILE\.paseo\config.json" "$env:USERPROFILE\.paseo\config.json.bak-dab-$(Get-Date -Format yyyyMMdd-HHmmss)"
 paseo plugin install "https://github.com/akatuki0000/DevinACPBridge.git:plugin" --id devin-dab
 paseo provider ls
 ```
-`plugin/` フォルダだけで動く（proxy は起動時に `<state>\runtime\` へ展開される）。GitHub の URL からの install は隔離環境で確認済み。
+`plugin/` フォルダだけで動く（proxy は起動時に `<state>\runtime\` へ展開される）。
 
-## 5. 認定（実 Devin、新規 session のみ）
-Paseo のサイドバー「DAB: 要更新」→「更新を実行」。署名を確認し、provider ごとに 3 turn 試して、合格した場合だけ `dab.json` の `sha256` と認定を書く。
-コマンドで行う場合は、clone したフォルダで次を実行する（`--write` なしは dry run）。
-```powershell
-node scripts\recertify.mjs --config "$env:USERPROFILE\.devin-acp-bridge\dab.json" --turns 3 --model swe-2-1-medium --write
-```
+## 4. 初回セットアップ（実 Devin、新規 session のみ）
+サイドバーの「DAB: 未設定」、または Settings の `Devin (DAB)` →「セットアップを実行」。
+`devin.exe`（PATH、次に Devin Desktop 同梱）を探し、署名を確認し、3 turn で役割が届くかを試す。合格した場合だけ `dab.json` と認定を作る。
+
+このボタンは `allowFirstPrompt: true` を有効にする（役割指示を最初の依頼文に入れる方式。system-level ではない）。
+同じことをする別の plugin がある場合は実行せず、`fixtures/dab.example.json` を `<state>\dab.json` にコピーして `deliveryOwner` を `"external"` にする（二重注入を避ける）。
+
 認定が無いと、profile 付き session は役割なしで動かず明示エラーで起動しない（fail-closed）。
+コマンドで認定する場合は、clone したフォルダで `node scripts\recertify.mjs --config <dab.json> --turns 3 --model swe-2-1-medium --write`（`--write` なしは dry run）。
 
 ## 7. （任意）SWE-check Reviewer 用 `devin-dab-review`
 `<state>\review\dab.json` を作ると、同じ plugin が第 2 provider を登録する。

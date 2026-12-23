@@ -1,14 +1,15 @@
 // One-touch update, started only by the user: verify the signature of the installed devin.exe, re-certify against it with real model turns,
 // and only on success move the pin in dab.json to the new hash. A failure leaves dab.json and the certificates as they were.
 import { execFile } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { findExe, sha256, targets, type Target } from './status.ts';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { findExe, locateDevin, sha256, targets, type Target } from './status.ts';
 
 export const TURNS = 3;
 export type UpdateDeps = {
   stateDir: string; recertify: string; node?: string; log: (line: string) => void;
   verifySignature?: (exe: string) => Promise<void>; env?: NodeJS.ProcessEnv;
+  locate?: () => { exe: string; args: string[] } | null;   // first-time setup (tests inject a mock agent)
 };
 const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => new Promise<{ code: number; out: string }>((res) => {
   execFile(cmd, args, { env, windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: 30 * 60e3 },
@@ -26,13 +27,20 @@ export async function verifyDevinSignature(exe: string, env: NodeJS.ProcessEnv =
 
 async function updateTarget(t: Target, d: UpdateDeps): Promise<boolean> {
   const env = d.env ?? process.env;
-  const cfg = JSON.parse(readFileSync(t.config, 'utf8'));
-  const exe = findExe(cfg.agent?.exe ?? 'devin', env);
+  const first = !existsSync(t.config);
+  let cfg: any; let exe: string | null;
+  if (first) {                                                           // written to disk only if the trial below passes
+    const found = (d.locate ?? (() => { const e = locateDevin(env); return e ? { exe: e, args: ['acp'] } : null; }))();
+    exe = found?.exe ?? null;
+    cfg = { ledgerDir: join(d.stateDir, 'ledger'), policy: 'AUTO', allowFirstPrompt: true, deliveryOwner: 'dab', agent: found };
+  } else { cfg = JSON.parse(readFileSync(t.config, 'utf8')); exe = findExe(cfg.agent?.exe ?? 'devin', env); }
   if (!exe) { d.log(`${t.id}: Devin の実行ファイルが見つかりません`); return false; }
+  if (first) d.log(`${t.id}: 初回セットアップ。${exe} を使います`);
   const sha = await sha256(exe, true);                                  // never from the cache: this value becomes the pin
   await (d.verifySignature ?? verifyDevinSignature)(exe);
   if (await sha256(exe, true) !== sha) { d.log(`${t.id}: 確認中に実行ファイルが置き換わりました。もう一度実行してください`); return false; }
   d.log(`${t.id}: 署名を確認しました。役割が届くかを ${TURNS} turn で試します`);
+  mkdirSync(dirname(t.config), { recursive: true });
   const candidate = `${t.config}.candidate.${process.pid}.json`; const cwd = join(d.stateDir, 'recert-workspace'); mkdirSync(cwd, { recursive: true });
   writeFileSync(candidate, JSON.stringify({ ...cfg, agent: { ...cfg.agent, exe: cfg.agent?.exe ?? exe, sha256: sha } }, null, 2));
   try {
@@ -41,7 +49,7 @@ async function updateTarget(t: Target, d: UpdateDeps): Promise<boolean> {
       const why = r.out.split(/\r?\n/).filter((l) => /^(RESULT|NOT CERTIFIED|recertify aborted|agent )/.test(l)).join(' / ');
       d.log(`${t.id}: 不合格。設定は変更していません。${why.slice(0, 300)}`); return false;
     }
-    copyFileSync(t.config, `${t.config}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    if (!first) copyFileSync(t.config, `${t.config}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`);
     renameSync(candidate, t.config);
     d.log(`${t.id}: 合格。設定と認定を更新しました`); return true;
   } finally { rmSync(candidate, { force: true }); }
@@ -70,7 +78,6 @@ export async function runUpdate(d: UpdateDeps): Promise<boolean> {
 async function updateAll(d: UpdateDeps): Promise<boolean> {
   let ok = true;
   const list = targets(d.stateDir, d.env);
-  if (!list.length) { d.log('設定ファイル(dab.json)がありません'); return false; }
   for (const t of list) {
     try { ok = (await updateTarget(t, d)) && ok; }
     catch (e) { d.log(`${t.id}: ${String((e as Error).message).slice(0, 300)}`); ok = false; }

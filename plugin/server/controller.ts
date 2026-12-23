@@ -14,7 +14,9 @@ export function createController(deps: Omit<UpdateDeps, 'log'>, notifications?: 
     const key = bad.map((t) => `${t.id}:${t.state}:${t.detail}`).join('|');
     if (!key) { notified = ''; return; }
     if (key === notified || !notifications) return;
-    const r = await notifications.send({ title: 'DAB: 更新が必要です', body: `${bad[0]!.detail}。サイドバーの「DAB: 要更新」から更新してください。`, key: 'dab-update', open: { type: 'screen', screenId: 'dab' } });
+    const setup = bad.some((t) => t.state === 'not_configured');
+    // What to do comes first: the OS cuts long bodies off.
+    const r = await notifications.send({ title: setup ? 'DAB: 初回セットアップが必要です' : 'DAB: 更新が必要です', body: `サイドバーの DAB の行から${setup ? 'セットアップ' : '更新'}。${bad[0]!.detail}`, key: 'dab-update', open: { type: 'screen', screenId: 'dab' } });
     if (r.status === 'sent') notified = key;                             // otherwise retry at the next check
   }
   function start(): { started: boolean } {

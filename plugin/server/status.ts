@@ -11,7 +11,7 @@ export const reviewConfig = (stateDir: string, env: NodeJS.ProcessEnv = process.
 export const targets = (stateDir: string, env: NodeJS.ProcessEnv = process.env): Target[] => [
   { id: 'devin-dab', config: mainConfig(stateDir, env), model: 'swe-2-1-medium' },   // set explicitly: Devin's default can be a paid model
   { id: 'devin-dab-review', config: reviewConfig(stateDir, env), model: 'default' },   // the review agent has a fixed model
-].filter((t) => existsSync(t.config));
+].filter((t) => t.id === 'devin-dab' || existsSync(t.config));   // the main provider is listed even before its config exists (first-time setup)
 
 const EXPIRY_WARNING_MS = 3 * 864e5;
 const hashes = new Map<string, { size: number; mtimeMs: number; sha: string }>();
@@ -30,8 +30,16 @@ export function findExe(name: string, env: NodeJS.ProcessEnv = process.env): str
   return (env['PATH'] ?? env['Path'] ?? '').split(delimiter).filter(Boolean).map((d) => join(d, file)).find(isFile) ?? null;
 }
 
+/** For first-time setup only: PATH, then the CLI bundled with Devin Desktop. */
+export function locateDevin(env: NodeJS.ProcessEnv = process.env): string | null {
+  const local = env['LOCALAPPDATA'];
+  const bundled = local ? ['Devin Next', 'Devin'].map((app) => join(local, 'Programs', app, 'resources', 'app', 'extensions', 'windsurf', 'devin', 'bin', 'devin.exe')) : [];
+  return findExe('devin', env) ?? bundled.find((p) => existsSync(p)) ?? null;
+}
+
 export async function checkTarget(t: Target, stateDir: string, now = Date.now()): Promise<TargetStatus> {
   const out = (state: TargetStatus['state'], detail: string, expiresAt: number | null = null): TargetStatus => ({ id: t.id, state, detail, expiresAt });
+  if (!existsSync(t.config)) return out('not_configured', '設定がありません。セットアップを実行してください');
   try {
     const cfg = JSON.parse(readFileSync(t.config, 'utf8'));
     const exe = findExe(cfg.agent?.exe ?? 'devin');

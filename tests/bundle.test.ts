@@ -58,3 +58,14 @@ test('a pin mismatch is answered on initialize with the update hint (Paseo does 
     assert.match(r.error.message, /sha256 mismatch.*DAB: 要更新/);
   } finally { rmSync(d, { recursive: true, force: true }); }
 });
+
+test('--config-if-exists: starts without a config (passthrough), and uses it once it exists', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'dab-opt-'));
+  try {
+    const rt = materialize(d); const cfg = join(d, 'dab.json');
+    const start = () => proxy(rt.runTs, ['--config-if-exists', cfg, '--', process.execPath, mock], d, { DAB_STATE_DIR: d });
+    const a = start(); assert.ok((await a.rpc('initialize', {})).result); await a.close();
+    writeFileSync(cfg, JSON.stringify({ agent: { sha256: 'a'.repeat(64) }, ledgerDir: d }));
+    const b = start(); assert.match((await b.rpc('initialize', {})).error.message, /sha256 mismatch/); await b.close();
+  } finally { rmSync(d, { recursive: true, force: true }); }
+});
