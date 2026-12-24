@@ -44,7 +44,7 @@ const SPEED_LABELS: Readonly<Record<string, string>> = {
 
 const RECOMMENDED_LIMIT = 14;
 /** DAB: shown in Paseo's own model list, which does not know the speed chosen for a new agent. */
-export const FREE_MARK = " · FREE(標準速度)";
+export const FREE_MARK = " · 🟢 FREE(標準速度)";
 
 export const devinCliVariantSchema = z.object({
   model_uid: z.string(),

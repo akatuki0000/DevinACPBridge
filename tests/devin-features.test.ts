@@ -27,7 +27,7 @@ const single = (id: string) => index.singleById.get(id)!;
 const shown = (id: string) => index.paseoModels.find((m) => m.id === id)!;
 
 test('FREE is shown only for models that cost nothing at every effort', () => {
-  assert.equal(shown('swe-2-high').label, 'SWE-2 · FREE(標準速度)'); assert.match(shown('swe-2-high').description!, /^FREE/);
+  assert.equal(shown('swe-2-high').label, 'SWE-2 · 🟢 FREE(標準速度)'); assert.match(shown('swe-2-high').description!, /^FREE/);
   assert.equal(shown('claude-opus-5-6-medium').label, 'Claude Opus 5.6'); assert.match(shown('claude-opus-5-6-medium').description!, /^\$4 \/ \$20 per 1M/);
   assert.equal(single('mixed-low').costTier, 'Low cost'); assert.doesNotMatch(shown('mixed-low').label, /FREE/);
 });
@@ -52,7 +52,7 @@ const state = (model: string, speed: string) => ({ model, models: acpModels, mod
 
 test('the FREE mark disappears while a free model runs at a paid speed', () => {
   const label = (speed: string) => transformer().config!(state('swe-2-high', speed), { sessionId: 's' } as never).models.find((m) => m.id === 'swe-2-high')!.label;
-  assert.equal(label('standard'), 'SWE-2 · FREE(標準速度)'); assert.equal(label('ultrafast'), 'SWE-2 · 有料の速度');
+  assert.equal(label('standard'), 'SWE-2 · 🟢 FREE(標準速度)'); assert.equal(label('ultrafast'), 'SWE-2 · 有料の速度');
 });
 
 test('a paid model shows the price of the selected speed', () => {
