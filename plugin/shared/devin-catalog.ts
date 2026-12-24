@@ -1,5 +1,4 @@
 // Adapted from paseo-plugin-devin v0.2.2 (MIT, Copyright (c) 2026 edynasty); see plugin/THIRD_PARTY_NOTICES.md. Changes are marked "DAB:".
-import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const DEVIN_PROVIDER_ID = "devin-dab";
@@ -93,11 +92,3 @@ export type DevinFusionLead = z.infer<typeof devinFusionLeadSchema>;
 export type DevinFusionSidekick = z.infer<typeof devinFusionSidekickSchema>;
 export type DevinFusionCatalog = z.infer<typeof devinFusionCatalogSchema>;
 export type DevinUiCatalog = z.infer<typeof devinUiCatalogSchema>;
-
-export const devinCatalogRpc = defineRpc({
-  name: "devin.catalog",
-  input: z.object({
-    refresh: z.boolean().optional(),
-  }),
-  output: devinUiCatalogSchema,
-});

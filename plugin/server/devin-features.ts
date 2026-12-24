@@ -16,7 +16,6 @@ import {
   OPTION_FUSION_LEAD,
   OPTION_FUSION_SIDEKICK,
   OPTION_SPEED,
-  type DevinUiCatalog,
 } from "../shared/devin-catalog.ts";
 import {
   aggregateSessionCostFromMessages,
@@ -102,38 +101,6 @@ export function createCliModelsLoader(agentExe: () => string): DevinCliModelsLoa
       return task;
     },
   };
-}
-
-function synthesizeAcpOptionsFromCli(cli: DevinCliModelsOutput): AcpModelOption[] {
-  const options: AcpModelOption[] = [];
-  for (const family of cli.families) {
-    if (family.family_uid === "fusion") {
-      // Emit one canonical ACP entry per (leadId, sidekickId) pair
-      const seenPairs = new Set<string>();
-      for (const variant of family.variants) {
-        if (
-          variant.model_uid.includes("-fast-") ||
-          variant.model_uid.endsWith("-fast") ||
-          variant.model_uid.endsWith("-priority") ||
-          variant.model_uid.endsWith("-lightning")
-        ) {
-          continue;
-        }
-        const parsed = parseFusionNativeModelId(variant.model_uid);
-        if (!parsed) continue;
-        const pairKey = `${parsed.leadId}::${parsed.sidekickId}`;
-        if (seenPairs.has(pairKey)) continue;
-        seenPairs.add(pairKey);
-        options.push({ id: variant.model_uid, label: variant.label });
-      }
-      continue;
-    }
-    const primary = family.variants[0];
-    if (primary) {
-      options.push({ id: primary.model_uid, label: family.family_label });
-    }
-  }
-  return options;
 }
 
 export function createDevinTransformer(deps: {
@@ -793,14 +760,5 @@ export function createDevinFeatures(agentExe: () => string) {
     } };
   }
 
-  async function getUiCatalog(options?: { refresh?: boolean }): Promise<DevinUiCatalog> {
-    const cliModels = await cliLoader.load({ env, refresh: options?.refresh });   // cached for a minute
-    if (index && index.cliModels === cliModels) return index.uiCatalog;
-    if (!cliModels && !index) return { models: [], fusion: null, updatedAt: Date.now() };
-    if (!index) return buildDevinCatalogIndex({ acpModels: synthesizeAcpOptionsFromCli(cliModels!), cliModels }).uiCatalog;   // before the first session: shown, not kept
-    index = buildDevinCatalogIndex({ acpModels: index.acpModels, acpDefaultModel: index.acpDefaultModel, cliModels });
-    return index.uiCatalog;
-  }
-
-  return { transformer, wrap, getUiCatalog };
+  return { transformer, wrap };
 }

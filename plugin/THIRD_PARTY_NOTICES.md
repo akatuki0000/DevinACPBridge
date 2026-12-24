@@ -1,6 +1,6 @@
 # Third-party notices
 
-`shared/devin-catalog.ts`, `server/devin-models.ts`, `server/devin-cost.ts`, `server/devin-features.ts` and `client/model-picker.tsx` are adapted from
+`shared/devin-catalog.ts`, `server/devin-models.ts`, `server/devin-cost.ts` and `server/devin-features.ts` are adapted from
 [paseo-plugin-devin](https://github.com/edynasty/paseo-plugin-devin) v0.2.2.
 
 ```

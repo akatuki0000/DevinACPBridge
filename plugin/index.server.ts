@@ -13,7 +13,6 @@ import { createRevertSupport } from './server/revert.ts';
 import { createDevinFeatures } from './server/devin-features.ts';
 import { createController } from './server/controller.ts';
 import { statusRpc, updateRpc } from './shared/dab.ts';
-import { devinCatalogRpc } from './shared/devin-catalog.ts';
 
 export const DAB_PROVIDER_ID = 'devin-dab';
 const stateDir = () => process.env.DAB_STATE_DIR ?? join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.devin-acp-bridge');
@@ -70,7 +69,6 @@ export default function contribute(server: PluginServerContext) {
     }));
   }
   const controller = createController({ stateDir: state, recertify: runtime.recertify }, server.notifications);
-  server.handle(devinCatalogRpc, ({ refresh }) => devin.getUiCatalog({ refresh }));
   server.handle(statusRpc, () => controller.status());
   server.handle(updateRpc, () => controller.start());                   // only ever started by the user
   const check = () => { void controller.watch().catch((e) => console.error('devin-dab: check failed:', String((e as Error).message))); };
