@@ -294,6 +294,26 @@ export function computeTokensCostUsd(
   return roundUsd(usd);
 }
 
+/** DAB: Devin's own housekeeping (summaries). It has no list price, and is left out of the cost. */
+const isInternalModel = (uid: string) => /^(compactor|summarizer)$/i.test(uid.trim());
+
+/**
+ * DAB: which model to price a message as. `selected` is what Devin recorded for the session ("swe-2-1-medium-lightning", "adaptive", "fusion-…");
+ * a message may only name the model behind it, without the speed or Adaptive that decides the price.
+ */
+export function pricedAs(generated: string, selected: string): string {
+  if (!generated) return selected;
+  if (!selected || isInternalModel(generated)) return generated;
+  if (selected === "adaptive") return selected;
+  const gen = normalizeModelRoot(generated);
+  if (gen.speed !== "standard") return generated;
+  if (selected.startsWith("fusion-")) {
+    return /-fast(-|$)/.test(selected) && parseFusionNativeModelId(selected)?.leadId === gen.root ? `${generated}-fast` : generated;
+  }
+  const sel = normalizeModelRoot(selected);
+  return sel.root === gen.root && sel.speed !== "standard" ? selected : generated;
+}
+
 export function aggregateSessionCostFromMessages(
   rows: readonly DevinMessageUsageRow[],
   pricingIndex: ModelPricingIndex,
@@ -304,6 +324,7 @@ export function aggregateSessionCostFromMessages(
   let totalOutput = 0;
   let totalMessages = 0;
   let hasKnownPricing = false;
+  let unpriced = false;
   let allPricedAreFree = true;
 
   const groups = new Map<
@@ -334,7 +355,7 @@ export function aggregateSessionCostFromMessages(
     if (pricing) {
       hasKnownPricing = true;
       if (!pricing.isFree) allPricedAreFree = false;
-    }
+    } else if (!isInternalModel(row.modelUid)) unpriced = true;
 
     totalCostUsd += rowCost;
     totalInput += inputTokens;
@@ -362,10 +383,8 @@ export function aggregateSessionCostFromMessages(
     bucket.outputTokens += outputTokens;
     bucket.messageCount += 1;
     bucket.costUsd = roundUsd(bucket.costUsd + rowCost);
-    if (pricing) {
-      bucket.priced = true;
-      if (!pricing.isFree) bucket.isFree = false;
-    }
+    if (!pricing) { bucket.priced = false; bucket.isFree = false; }
+    else if (!pricing.isFree) bucket.isFree = false;
   }
 
   const byModel: ModelCostBreakdown[] = [...groups.entries()]
@@ -386,8 +405,8 @@ export function aggregateSessionCostFromMessages(
     cachedInputTokens: totalCached,
     outputTokens: totalOutput,
     messageCount: totalMessages,
-    allFree: hasKnownPricing && allPricedAreFree && roundUsd(totalCostUsd) === 0,
-    hasKnownPricing,
+    allFree: hasKnownPricing && !unpriced && allPricedAreFree && roundUsd(totalCostUsd) === 0,
+    hasKnownPricing: hasKnownPricing && !unpriced,   // DAB: a total that leaves out a model of unknown price is not shown
     byModel,
   };
 }
@@ -437,11 +456,12 @@ export function diffSessionCostSnapshots(
     });
   }
 
-  const hasKnownPricing = byModel.some((item) => item.priced) || after.hasKnownPricing;
+  const billable = byModel.filter((item) => !isInternalModel(item.modelKey));
+  const hasKnownPricing = billable.length > 0 ? billable.every((item) => item.priced) : after.hasKnownPricing;
   const allFree =
     hasKnownPricing &&
     totalCostUsd === 0 &&
-    (byModel.length > 0 ? byModel.every((item) => item.isFree) : after.allFree);
+    (billable.length > 0 ? billable.every((item) => item.isFree) : after.allFree);
 
   return {
     totalCostUsd,
@@ -580,38 +600,42 @@ interface SessionUsage { dbPath: string; model: string; lastNode: number; rows: 
 const FIELD = (path: string) => `json_extract(chat_message, '$.${path}')`;
 const USAGE_SQL = `SELECT node_id, ${FIELD("message_id")} message_id, ${FIELD("metadata.request_id")} request_id, ${FIELD("metadata.generation_model")} model,
   ${FIELD("metadata.metrics.input_tokens")} input, ${FIELD("metadata.metrics.cache_creation_tokens")} created, ${FIELD("metadata.metrics.cache_read_tokens")} cached, ${FIELD("metadata.metrics.output_tokens")} output
-  FROM message_nodes WHERE session_id = ? AND node_id > ? AND json_valid(chat_message) AND ${FIELD("role")} = 'assistant' ORDER BY node_id ASC`;
+  FROM message_nodes WHERE session_id = ? AND node_id > ? AND node_id <= ? AND json_valid(chat_message) AND ${FIELD("role")} = 'assistant' ORDER BY node_id ASC`;
 
 /**
  * DAB: reads only token counts and model names (never message text) and, after the first read, only the messages added since.
- * The database can be many gigabytes and this runs on every usage update.
+ * The database can be many gigabytes: a long backlog is read in slices between which the plugin goes on working ("pending").
  */
-export function createUsageReader(options: { dbPaths?: () => string[]; sqlite?: SqliteModuleLike | null } = {}) {
+export function createUsageReader(options: { dbPaths?: () => string[]; sqlite?: SqliteModuleLike | null; slice?: number } = {}) {
   const seen = new Map<string, SessionUsage>();
+  const waiting = new Map<string, Set<() => void>>();
   const dbPaths = options.dbPaths ?? (() => devinSessionsDbPaths());
+  const slice = options.slice ?? 100;
 
-  function readFrom(dbPath: string, sessionId: string): SessionUsage | null {
+  /** Reads one slice. `more` is true when messages are left. */
+  function readFrom(dbPath: string, sessionId: string): { usage: SessionUsage; more: boolean } | null {
     const sqlite = options.sqlite !== undefined ? options.sqlite : resolvedSqliteModule;
     if (!sqlite || !existsSync(dbPath)) return null;
     let db: Db | null = null;
     try {
-      db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 100 });
       const session = db.prepare("SELECT model FROM sessions WHERE id = ?").get(sessionId) as { model?: unknown } | undefined;
       if (!session) return null;
       const last = (db.prepare("SELECT max(node_id) n FROM message_nodes WHERE session_id = ?").get(sessionId) as { n: number | null }).n ?? -1;
       let usage = seen.get(sessionId);
       if (!usage || usage.dbPath !== dbPath || last < usage.lastNode) usage = { dbPath, model: "", lastNode: -1, rows: new Map() };
       usage.model = typeof session.model === "string" ? session.model.trim() : "";
-      if (last > usage.lastNode) {
-        for (const raw of db.prepare(USAGE_SQL).all(sessionId, usage.lastNode) as UsageRow[]) {
+      const upTo = Math.min(last, usage.lastNode + slice);
+      if (upTo > usage.lastNode) {
+        for (const raw of db.prepare(USAGE_SQL).all(sessionId, usage.lastNode, upTo) as UsageRow[]) {
           const row = { inputTokens: toNonNegativeNumber(raw.input), cacheCreationTokens: toNonNegativeNumber(raw.created), cacheReadTokens: toNonNegativeNumber(raw.cached), outputTokens: toNonNegativeNumber(raw.output) };
           const score = row.inputTokens + row.cacheCreationTokens + row.cacheReadTokens + row.outputTokens;
           const id = String(raw.request_id || raw.message_id || `node_${raw.node_id}`);
-          if (score > 0 && score >= (usage.rows.get(id)?.score ?? 0)) usage.rows.set(id, { score, row: { id, modelUid: raw.model?.trim() || usage.model, ...row } });
-          usage.lastNode = Math.max(usage.lastNode, raw.node_id);
+          if (score > 0 && score >= (usage.rows.get(id)?.score ?? 0)) usage.rows.set(id, { score, row: { id, modelUid: pricedAs(raw.model?.trim() ?? "", usage.model), ...row } });
         }
+        usage.lastNode = upTo;
       }
-      return usage;
+      return { usage, more: upTo < last };
     } catch {
       return null;
     } finally {
@@ -619,15 +643,34 @@ export function createUsageReader(options: { dbPaths?: () => string[]; sqlite?: 
     }
   }
 
+  function keep(sessionId: string, usage: SessionUsage) {
+    seen.delete(sessionId); seen.set(sessionId, usage);
+    if (seen.size > 20) for (const id of seen.keys()) if (id !== sessionId && !waiting.has(id)) { seen.delete(id); break; }
+  }
+
+  function catchUp(dbPath: string, sessionId: string) {
+    setTimeout(() => {
+      const r = readFrom(dbPath, sessionId);
+      if (r) keep(sessionId, r.usage);
+      if (r?.more) return catchUp(dbPath, sessionId);
+      const done = waiting.get(sessionId); waiting.delete(sessionId);
+      for (const fn of done ?? []) fn();
+    }, 5).unref?.();
+  }
+
   return {
-    read(sessionId: string): DevinMessageUsageRow[] | null {
+    /** null: Devin has no record of this session. "pending": still reading; `onReady` is called once afterwards. */
+    read(sessionId: string, onReady?: () => void): DevinMessageUsageRow[] | "pending" | null {
+      const queue = waiting.get(sessionId);
+      if (queue) { if (onReady) queue.add(onReady); return "pending"; }
       const known = seen.get(sessionId)?.dbPath; const paths = dbPaths();
       for (const p of known ? [known, ...paths.filter((x) => x !== known)] : paths) {
-        const usage = readFrom(p, sessionId);
-        if (usage) { seen.set(sessionId, usage); return [...usage.rows.values()].map((x) => x.row); }
+        const r = readFrom(p, sessionId);
+        if (!r) continue;
+        if (r.more) { waiting.set(sessionId, new Set(onReady ? [onReady] : [])); keep(sessionId, r.usage); catchUp(p, sessionId); return "pending"; }
+        keep(sessionId, r.usage); return [...r.usage.rows.values()].map((x) => x.row);
       }
       return null;
     },
-    forget(sessionId: string) { seen.delete(sessionId); },
   };
 }

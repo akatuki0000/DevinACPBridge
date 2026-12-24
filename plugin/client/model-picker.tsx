@@ -318,7 +318,7 @@ function summarizeTriggerTitle(
     const parts = [single.label];
     if (effort && single.efforts.length > 0) parts.push(effort);
     if (speed) parts.push(speed);
-    const tier = speed ? single.fastCostTier ?? single.costTier : single.costTier;
+    const tier = speed ? single.fastCostTier : single.costTier;
     if (tier?.toLowerCase() === "free") parts.push("FREE");
     return { title: parts.join(" · "), icon: "SlidersHorizontal" };
   }
@@ -1252,21 +1252,21 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
 
   const activeCostSummary = isFusionSelected
     ? isFastOn
-      ? activeFusionPairing?.fastCostSummary ?? activeFusionPairing?.standardCostSummary
+      ? activeFusionPairing?.fastCostSummary
       : activeFusionPairing?.standardCostSummary
     : activeSingle
       ? isFastOn
-        ? activeSingle.fastCostSummary ?? activeSingle.standardCostSummary
+        ? activeSingle.fastCostSummary
         : activeSingle.standardCostSummary
       : undefined;
 
   const activeCostTierRaw = isFusionSelected
     ? isFastOn
-      ? activeFusionPairing?.fastCostTier ?? activeFusionPairing?.standardCostTier
+      ? activeFusionPairing?.fastCostTier
       : activeFusionPairing?.standardCostTier
     : activeSingle
       ? isFastOn
-        ? activeSingle.fastCostTier ?? activeSingle.costTier
+        ? activeSingle.fastCostTier
         : activeSingle.costTier
       : undefined;
 
@@ -1400,12 +1400,12 @@ export function DevinModelPickerItem({ theme, layout }: PluginComposerItemProps)
             <Icon name="Check" size={13} color={theme.colors.statusSuccess} />
             <Text style={styles.pricingFreeTitle}>FREE</Text>
           </View>
-          <Text style={styles.pricingFreeHint}>標準速度のとき</Text>
+          <Text style={styles.pricingFreeHint}>{isFastOn ? "選択中の速度" : "標準速度のとき"}</Text>
         </View>
       );
     }
 
-    if (!costBreakdown || costBreakdown.primary.length === 0) return null;
+    if (!costBreakdown || costBreakdown.primary.length === 0) return isFastOn ? <Text style={styles.fieldHint}>この速度の料金は不明です(有料の可能性があります)</Text> : null;
 
     return (
       <View style={styles.pricingCard}>

@@ -43,8 +43,8 @@ const SPEED_LABELS: Readonly<Record<string, string>> = {
 };
 
 const RECOMMENDED_LIMIT = 14;
-/** DAB: shown in Paseo's own model list; removed while a paid speed is selected. */
-export const FREE_MARK = " · FREE";
+/** DAB: shown in Paseo's own model list, which does not know the speed chosen for a new agent. */
+export const FREE_MARK = " · FREE(標準速度)";
 
 export const devinCliVariantSchema = z.object({
   model_uid: z.string(),
@@ -88,6 +88,7 @@ export interface DevinCatalogIndex {
   readonly uiCatalog: DevinUiCatalog;
   readonly acpModels: readonly AcpModelOption[];
   readonly acpDefaultModel?: string;
+  readonly cliModels: DevinCliModelsOutput | null;
   readonly paseoModels: readonly ProviderModel[];
   readonly defaultModelId?: string;
   readonly defaultThinkingOptionId?: string;
@@ -285,6 +286,13 @@ export function shortPrice(summary?: string): string | undefined {
   return i && o ? `${i} / ${o} per 1M` : undefined;
 }
 
+/** DAB: how Paseo's own list shows the active model while a higher speed is selected. */
+export function atHigherSpeed(model: DevinSingleModel): { label: string; description: string } {
+  if (isFreeTier(model.fastCostTier)) return { label: `${model.label} · FREE`, description: "FREE" };
+  const price = shortPrice(model.fastCostSummary) ?? model.fastCostTier ?? "料金不明";
+  return { label: isFreeTier(model.costTier) ? `${model.label} · 有料の速度` : model.label, description: `${price} (選択中の速度)` };
+}
+
 // DAB: the price comes first in Paseo's own model list too
 function formatSingleDescription(model: {
   description?: string;
@@ -293,7 +301,7 @@ function formatSingleDescription(model: {
   maxContextTokens?: number;
 }): string | undefined {
   const parts: string[] = [];
-  if (isFreeTier(model.costTier)) parts.push("FREE");
+  if (isFreeTier(model.costTier)) parts.push("FREE(標準速度)");
   else { const price = shortPrice(model.standardCostSummary); if (price) parts.push(price); if (model.costTier) parts.push(model.costTier); }
   const ctx = formatContextWindow(model.maxContextTokens);
   if (ctx) parts.push(`${ctx} context`);
@@ -370,6 +378,7 @@ export function buildDevinCatalogIndex(input: {
     let standardCostSummary = cliMatch?.variant.cost_summary;
     let fastCostSummary: string | undefined;
     let fastFrom: string | undefined;
+    let standardBilled = false, fastBilled = false;
     let hasBareUnlabeledVariant = false;
 
     if (cliMatch) {
@@ -378,15 +387,18 @@ export function buildDevinCatalogIndex(input: {
         if (candidate.trackKey !== track.trackKey) continue;
         if (track.speed === "standard") speedsSet.add(candidate.speed);   // DAB: "... Priority" entries are paid models of their own without a speed switch
         if (candidate.speed === track.speed) {
-          if (variant.cost_tier && !isFreeTier(variant.cost_tier) && isFreeTier(standardCostTier)) { standardCostTier = variant.cost_tier; standardCostSummary = variant.cost_summary; }   // DAB: "Free" only if every effort is
-          if (!standardCostTier && variant.cost_tier) standardCostTier = variant.cost_tier;
+          if (!isFreeTier(variant.cost_tier) && !standardBilled) { standardBilled = true; if (isFreeTier(standardCostTier)) { standardCostTier = undefined; standardCostSummary = undefined; } }   // DAB: "Free" only if every effort is
+          if (!standardCostTier && variant.cost_tier && !(standardBilled && isFreeTier(variant.cost_tier))) standardCostTier = variant.cost_tier;
           if (!standardCostSummary && variant.cost_summary) {
             standardCostSummary = variant.cost_summary;
           }
         }
         if (track.speed === "standard" && candidate.speed !== "standard" && (candidate.speed === "ultrafast" || fastFrom !== "ultrafast")) {   // DAB: price of the speed that is offered (Ultrafast wins over Priority)
-          if (candidate.speed !== fastFrom) { fastFrom = candidate.speed; fastCostTier = undefined; fastCostSummary = undefined; }
-          fastCostTier ??= variant.cost_tier; fastCostSummary ??= variant.cost_summary;
+          if (candidate.speed !== fastFrom) { fastFrom = candidate.speed; fastCostTier = undefined; fastCostSummary = undefined; fastBilled = false; }
+          if (!isFreeTier(variant.cost_tier) && isFreeTier(fastCostTier)) fastCostTier = undefined;
+          if (!fastCostTier && !(fastBilled && isFreeTier(variant.cost_tier))) fastCostTier = variant.cost_tier;
+          if (!isFreeTier(variant.cost_tier)) fastBilled = true;
+          fastCostSummary ??= variant.cost_summary;
         }
         if (candidate.effort) {
           effortsSet.add(candidate.effort);
@@ -521,6 +533,7 @@ export function buildDevinCatalogIndex(input: {
     },
     acpModels: input.acpModels,
     acpDefaultModel: input.acpDefaultModel,
+    cliModels: cli,
     paseoModels,
     defaultModelId,
     defaultThinkingOptionId,

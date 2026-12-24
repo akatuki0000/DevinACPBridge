@@ -5,8 +5,8 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { buildDevinCatalogIndex, shortPrice } from '../plugin/server/devin-models.ts';
-import { aggregateSessionCostFromMessages, buildPricingIndex, buildSessionMetrics, createUsageReader, preloadNodeSqlite } from '../plugin/server/devin-cost.ts';
+import { atHigherSpeed, buildDevinCatalogIndex, shortPrice } from '../plugin/server/devin-models.ts';
+import { aggregateSessionCostFromMessages, buildPricingIndex, buildSessionMetrics, createUsageReader, diffSessionCostSnapshots, preloadNodeSqlite, pricedAs } from '../plugin/server/devin-cost.ts';
 import { createDevinTransformer, wrapConnectionWithCostTracking } from '../plugin/server/devin-features.ts';
 
 const usd = (i: number, c: number, o: number) => `$${i} / 1M Input · $${c} / 1M Cached input · $${o} / 1M Output`;
@@ -27,7 +27,7 @@ const single = (id: string) => index.singleById.get(id)!;
 const shown = (id: string) => index.paseoModels.find((m) => m.id === id)!;
 
 test('FREE is shown only for models that cost nothing at every effort', () => {
-  assert.equal(shown('swe-2-high').label, 'SWE-2 · FREE'); assert.match(shown('swe-2-high').description!, /^FREE/);
+  assert.equal(shown('swe-2-high').label, 'SWE-2 · FREE(標準速度)'); assert.match(shown('swe-2-high').description!, /^FREE/);
   assert.equal(shown('claude-opus-5-6-medium').label, 'Claude Opus 5.6'); assert.match(shown('claude-opus-5-6-medium').description!, /^\$4 \/ \$20 per 1M/);
   assert.equal(single('mixed-low').costTier, 'Low cost'); assert.doesNotMatch(shown('mixed-low').label, /FREE/);
 });
@@ -52,7 +52,27 @@ const state = (model: string, speed: string) => ({ model, models: acpModels, mod
 
 test('the FREE mark disappears while a free model runs at a paid speed', () => {
   const label = (speed: string) => transformer().config!(state('swe-2-high', speed), { sessionId: 's' } as never).models.find((m) => m.id === 'swe-2-high')!.label;
-  assert.equal(label('standard'), 'SWE-2 · FREE'); assert.equal(label('ultrafast'), 'SWE-2 · 有料の速度');
+  assert.equal(label('standard'), 'SWE-2 · FREE(標準速度)'); assert.equal(label('ultrafast'), 'SWE-2 · 有料の速度');
+});
+
+test('a paid model shows the price of the selected speed', () => {
+  const m = transformer().config!(state('claude-opus-5-6-medium', 'fast'), { sessionId: 's' } as never).models.find((x) => x.id === 'claude-opus-5-6-medium')!; assert.match(m.description!, /^\$8 \/ \$40 per 1M/);
+});
+
+test('a missing price is never read as free', () => {
+  const build = (variants: ReturnType<typeof v>[]) => buildDevinCatalogIndex({ acpModels: [{ id: 'm-low', label: 'M Low' }], cliModels: { families: [{ family_uid: 'm', family_label: 'M', variants }] } }).singleById.get('m-low')!;
+  const none = undefined as never;
+  for (const order of [[v('m-low', 'M Low', 'Free'), v('m-high', 'M High', none, usd(1, 0.1, 2))], [v('m-high', 'M High', none, usd(1, 0.1, 2)), v('m-low', 'M Low', 'Free')]]) assert.notEqual(build(order).costTier, 'Free');
+  const fast = build([v('m-low', 'M Low', 'Free'), v('m-high', 'M High', 'Free'), v('m-low-lightning', 'M Low Ultrafast', none, usd(1, 0.1, 5))]);
+  assert.equal(fast.costTier, 'Free'); assert.equal(fast.fastCostTier, undefined); assert.match(atHigherSpeed(fast).label, /有料の速度/); assert.match(atHigherSpeed(fast).description, /\$1 \/ \$5/);
+});
+
+test('prices that arrive or change later replace the old ones', () => {
+  let current: typeof cli | null = null; let idx: ReturnType<typeof buildDevinCatalogIndex> | null = null;
+  const t = createDevinTransformer({ cliLoader: { load: async () => current, getCached: () => current }, getIndex: () => idx, setIndex: (i) => { idx = i; }, getEnv: () => undefined });
+  const label = () => t.config!(state('swe-2-high', 'standard'), { sessionId: 's' } as never).models.find((m) => m.id === 'swe-2-high')!.label;
+  assert.doesNotMatch(label(), /FREE/); current = cli; assert.match(label(), /FREE/);
+  current = { families: [{ family_uid: 'swe-2', family_label: 'SWE-2', variants: [v('swe-2-high', 'SWE-2 High', 'Low cost', usd(1, 0.1, 2))] }] }; assert.doesNotMatch(label(), /FREE/);
 });
 
 test('Fusion is one model whose lead and sidekick are settings', async () => {
@@ -75,10 +95,33 @@ test('usage: finds the right database, counts a request once, reads only what is
   add(0, '{"role":"user"}'); add(1, message('swe-2-high', 100, 0, 10, 'a')); add(2, message('swe-2-high', 100, 0, 10, 'a')); add(3, 'not json');
   assert.equal(reader.read('s')!.length, 1); assert.doesNotMatch(JSON.stringify(reader.read('s')), /SECRET/); assert.equal(reader.read('unknown'), null);
   db.exec("UPDATE message_nodes SET chat_message = 'gone' WHERE node_id = 1");      // an already counted message is not read again
-  add(4, message('claude-opus-5-6-medium', 1_000_000, 0, 100_000, 'b')); const rows = reader.read('s')!; assert.equal(rows.length, 2);
+  add(4, message('claude-opus-5-6-medium', 1_000_000, 0, 100_000, 'b')); const rows = reader.read('s') as never[]; assert.equal(rows.length, 2);
   const cost = aggregateSessionCostFromMessages(rows, buildPricingIndex(cli)); assert.equal(cost.totalCostUsd, 6); assert.equal(cost.allFree, false);
   db.exec('DELETE FROM message_nodes WHERE node_id > 2'); assert.equal(reader.read('s')!.length, 1);   // history shrank: counted from the start
 }));
+
+test('usage: a long history is read in slices and is never shown half-read', () => withDb(async (path, add) => {
+  for (let i = 0; i < 1000; i++) add(i, message('swe-2-high', 10, 0, 1, 'r' + i));
+  const reader = createUsageReader({ dbPaths: () => [path] }); let calls = 0;
+  const got = await new Promise((done) => { const next = () => { calls++; done(reader.read('s')); }; assert.equal(reader.read('s', next), 'pending'); assert.equal(reader.read('s'), 'pending'); });
+  assert.equal((got as unknown[]).length, 1000); assert.equal(calls, 1);
+}));
+
+test('usage is priced as what was selected: speed and Adaptive are not lost', () => withDb((path, add, db) => {
+  assert.equal(pricedAs('swe-2-medium', 'adaptive'), 'adaptive'); assert.equal(pricedAs('compactor', 'adaptive'), 'compactor'); assert.equal(pricedAs('swe-2-high', 'swe-2-high-lightning'), 'swe-2-high-lightning');
+  assert.equal(pricedAs('claude-opus-5-6-medium', 'swe-2-high-lightning'), 'claude-opus-5-6-medium'); assert.equal(pricedAs('', 'swe-2-high'), 'swe-2-high');
+  const reader = createUsageReader({ dbPaths: () => [path] }); const cost = () => aggregateSessionCostFromMessages(reader.read('s') as never[], buildPricingIndex(cli));
+  add(0, message('swe-2-high', 1_000_000, 0, 0, 'a')); assert.equal(cost().allFree, true);
+  db.exec("UPDATE sessions SET model = 'swe-2-high-lightning'"); add(1, message('swe-2-high', 1_000_000, 0, 0, 'b')); assert.equal(cost().totalCostUsd, 1); assert.equal(cost().allFree, false);
+  db.exec("UPDATE sessions SET model = 'swe-2-high'"); add(2, message('swe-2-high', 1_000_000, 0, 0, 'c')); assert.equal(cost().totalCostUsd, 1);
+}));
+
+test('a model of unknown price takes the total away instead of counting as free', () => {
+  const row = (modelUid: string, id: string) => ({ id, modelUid, inputTokens: 1_000_000, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 0 }); const prices = buildPricingIndex(cli);
+  const free = aggregateSessionCostFromMessages([row('swe-2-high', 'a')], prices), mixed = aggregateSessionCostFromMessages([row('swe-2-high', 'a'), row('mystery-1', 'b')], prices);
+  assert.equal(mixed.allFree, false); assert.equal(mixed.hasKnownPricing, false); assert.equal(diffSessionCostSnapshots(free, mixed)!.hasKnownPricing, false);
+  assert.equal(aggregateSessionCostFromMessages([row('swe-2-high', 'a'), row('summarizer', 'b')], prices).allFree, true);
+});
 
 test('a paid speed of a free model is billed, a free session is shown as FREE', () => {
   const row = (modelUid: string) => [{ id: 'x', modelUid, inputTokens: 1_000_000, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 0 }]; const prices = buildPricingIndex(cli);

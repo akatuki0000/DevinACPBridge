@@ -34,10 +34,9 @@ import {
   type SessionCostSnapshot,
 } from "./devin-cost.ts";
 import {
-  FREE_MARK,
+  atHigherSpeed,
   buildDevinCatalogIndex,
   devinCliModelsOutputSchema,
-  isFreeTier,
   parseFusionNativeModelId,
   resolveFusionPairing,
   type AcpModelOption,
@@ -67,10 +66,12 @@ export interface DevinCliModelsLoader {
 export function createCliModelsLoader(agentExe: () => string): DevinCliModelsLoader {
   let cached: { data: DevinCliModelsOutput; expiresAt: number } | null = null;
   let inFlight: Promise<DevinCliModelsOutput | null> | null = null;
+  // DAB: prices that could not be refreshed for an hour are no longer shown
+  const usable = () => (cached && cached.expiresAt + 3_600_000 > Date.now() ? cached.data : null);
 
   return {
     getCached() {
-      return cached?.data ?? null;
+      return usable();
     },
     async load(options) {
       const now = Date.now();
@@ -88,11 +89,11 @@ export function createCliModelsLoader(agentExe: () => string): DevinCliModelsLoa
       })
         .then(({ stdout }) => {
           const parsed = devinCliModelsOutputSchema.safeParse(JSON.parse(stdout));
-          if (!parsed.success) return null;
+          if (!parsed.success) return usable();
           cached = { data: parsed.data, expiresAt: Date.now() + CLI_MODELS_CACHE_TTL_MS };
           return parsed.data;
         })
-        .catch(() => cached?.data ?? null)
+        .catch(() => usable())
         .finally(() => {
           if (inFlight === task) inFlight = null;
         });
@@ -157,7 +158,7 @@ export function createDevinTransformer(deps: {
     acpDefaultModel?: string,
   ): DevinCatalogIndex {
     const existing = deps.getIndex();
-    if (existing) return existing;
+    if (existing && existing.cliModels === deps.cliLoader.getCached()) return existing;   // DAB: rebuilt when prices arrive, change or go stale
     const built = buildDevinCatalogIndex({
       acpModels,
       acpDefaultModel,
@@ -328,8 +329,9 @@ export function createDevinTransformer(deps: {
         }
         try {
           await context.config.set("speed", targetSpeed);
-        } catch {
+        } catch (error) {
           // Ignore unsupported speed value when switching models with different speed tiers.
+          if (targetSpeed === "standard") throw error;   // DAB: still at the paid speed; say so
         }
         return "handled";
       }
@@ -338,6 +340,7 @@ export function createDevinTransformer(deps: {
     },
 
     config(configState, context): ProviderConfigState {
+      void deps.cliLoader.load({ env: deps.getEnv() });   // DAB: cached for a minute; keeps prices current for the next event
       const index = ensureIndexFromAcpModels(
         configState.models.map((model) => ({ id: model.id, label: model.label })),
         configState.model,
@@ -403,10 +406,10 @@ export function createDevinTransformer(deps: {
       }
 
       const speed = baseSettings.find((setting) => setting.id === OPTION_SPEED)?.value;
-      const paid = typeof speed === "string" && speed !== "standard" ? index.singleById.get(nativeModel ?? "")?.fastCostTier : undefined;   // DAB: a free model is billed at a higher speed
+      const faster = typeof speed === "string" && speed !== "standard" ? index.singleById.get(nativeModel ?? "") : undefined;   // DAB: priced at the selected speed
       return {
         ...configState,
-        models: index.paseoModels.map((model) => paid && model.id === nativeModel && !isFreeTier(paid) ? { ...model, label: model.label.replace(FREE_MARK, " · 有料の速度"), description: model.description?.replace(/^FREE/, paid) } : model),
+        models: index.paseoModels.map((model) => (faster && model.id === nativeModel ? { ...model, ...atHigherSpeed(faster) } : model)),
         settings: baseSettings,
       };
     },
@@ -420,6 +423,8 @@ interface SessionCostTracker {
   activeSpeed?: string;
   lastSnapshot: SessionCostSnapshot | null;
   turnStartSnapshot: SessionCostSnapshot | null;
+  pending?: boolean;
+  turnStartUnknown?: boolean;
   lastUsage?: ProviderUsage;
   lastMetricsKey?: string;
   lastFallbackUsageKey?: string;
@@ -431,6 +436,7 @@ interface SessionCostTracker {
     messageCount: number;
     allFree: boolean;
     hasKnownPricing: boolean;
+    unpriced?: boolean;
     modelKey?: string;
     modelLabel?: string;
   };
@@ -461,7 +467,7 @@ function createEmptyCostTracker(): SessionCostTracker {
 }
 
 function fallbackSnapshotFrom(tracker: SessionCostTracker): SessionCostSnapshot | null {
-  const fb = tracker.fallback;
+  const fb = tracker.fallback.unpriced ? { ...tracker.fallback, hasKnownPricing: false } : tracker.fallback;
   if (
     fb.messageCount === 0 &&
     fb.inputTokens === 0 &&
@@ -522,7 +528,8 @@ export function wrapConnectionWithCostTracking(
     readSessionSnapshot: (
       nativeSessionId: string,
       pricingIndex: ModelPricingIndex,
-    ) => SessionCostSnapshot | null;
+      onReady: () => void,
+    ) => SessionCostSnapshot | "pending" | null;
   },
 ): ProviderConnection {
   const readSnapshot = options.readSessionSnapshot;
@@ -543,10 +550,13 @@ export function wrapConnectionWithCostTracking(
     return tracker;
   }
 
-  function resolveSnapshot(tracker: SessionCostTracker): SessionCostSnapshot | null {
+  // DAB: null while the history is still being read, so no partial total is shown; `whenReady` runs afterwards
+  function resolveSnapshot(tracker: SessionCostTracker, whenReady: () => void = () => {}): SessionCostSnapshot | null {
     const pricingIndex = options.getPricingIndex();
+    tracker.pending = false;
     if (tracker.nativeSessionId) {
-      const dbSnapshot = readSnapshot(tracker.nativeSessionId, pricingIndex);
+      const dbSnapshot = readSnapshot(tracker.nativeSessionId, pricingIndex, whenReady);
+      if (dbSnapshot === "pending") { tracker.pending = true; return null; }
       if (dbSnapshot && dbSnapshot.messageCount > 0) {
         return dbSnapshot;
       }
@@ -594,11 +604,14 @@ export function wrapConnectionWithCostTracking(
               : event.capabilities;
           listener(nextCaps === event.capabilities ? event : { ...event, capabilities: nextCaps });
 
-          const snapshot = resolveSnapshot(tracker);
-          if (snapshot) {
+          const show = () => {
+            if (trackers.get(event.sessionId) !== tracker) return;
+            const snapshot = resolveSnapshot(tracker, show);
+            if (!snapshot) return;
             tracker.lastSnapshot = snapshot;
             emitSessionMetricsIfChanged(listener, event.sessionId, tracker, snapshot);
-          }
+          };
+          show();
           return;
         }
 
@@ -627,15 +640,13 @@ export function wrapConnectionWithCostTracking(
         if (event.type === "session.usage") {
           const tracker = trackerFor(event.sessionId);
           const pricingIndex = options.getPricingIndex();
-          let snapshot = tracker.nativeSessionId
-            ? readSnapshot(tracker.nativeSessionId, pricingIndex)
+          const read = tracker.nativeSessionId
+            ? readSnapshot(tracker.nativeSessionId, pricingIndex, () => {})
             : null;
-          if (snapshot && snapshot.messageCount === 0) {
-            snapshot = null;
-          }
+          let snapshot = read === "pending" || read?.messageCount === 0 ? null : read;
 
           // Fallback accumulator when local sessions.db has no record (e.g. cloud sessions)
-          if (!snapshot && event.turnId) {
+          if (!snapshot && read !== "pending" && event.turnId) {
             const inTok = event.usage.inputTokens ?? 0;
             const cachedTok = event.usage.cachedInputTokens ?? 0;
             const outTok = event.usage.outputTokens ?? 0;
@@ -664,7 +675,7 @@ export function wrapConnectionWithCostTracking(
               if (pricing) {
                 tracker.fallback.hasKnownPricing = true;
                 if (!pricing.isFree) tracker.fallback.allFree = false;
-              }
+              } else tracker.fallback.unpriced = true;
               if (effectiveModel) {
                 const group = resolveModelDisplayGroup(pricingIndex, effectiveModel);
                 tracker.fallback.modelKey = group.key;
@@ -702,13 +713,14 @@ export function wrapConnectionWithCostTracking(
           const tracker = trackerFor(event.sessionId);
           if (event.state === "started") {
             tracker.turnStartSnapshot = resolveSnapshot(tracker) ?? tracker.lastSnapshot;
+            tracker.turnStartUnknown = tracker.pending;
             listener(event);
             return;
           }
 
           if (event.state === "completed") {
             const afterSnapshot = resolveSnapshot(tracker);
-            const delta = diffSessionCostSnapshots(tracker.turnStartSnapshot, afterSnapshot);
+            const delta = tracker.turnStartUnknown ? null : diffSessionCostSnapshots(tracker.turnStartSnapshot, afterSnapshot);
             const turnMetrics = buildTurnMetrics(delta);
             tracker.turnStartSnapshot = null;
             if (afterSnapshot) {
@@ -764,7 +776,7 @@ export function createDevinFeatures(agentExe: () => string) {
   let pricedFrom: DevinCliModelsOutput | null = null;
   let pricing: ModelPricingIndex = buildPricingIndex(null);
   let env: Record<string, string> | undefined;
-  const getPricingIndex = () => { const cli = cliLoader.getCached(); if (cli && cli !== pricedFrom) { pricedFrom = cli; pricing = buildPricingIndex(cli); } return pricing; };
+  const getPricingIndex = () => { const cli = cliLoader.getCached(); if (cli !== pricedFrom) { pricedFrom = cli; pricing = buildPricingIndex(cli); } return pricing; };
 
   const transformer = createDevinTransformer({ cliLoader, getIndex: () => index, setIndex: (next) => { index = next; }, getEnv: () => env });
 
@@ -776,16 +788,16 @@ export function createDevinFeatures(agentExe: () => string) {
       return wrapConnectionWithCostTracking(connection, {
         supportsSessionMetrics: request.capabilities.includes("session.metrics"),
         getPricingIndex,
-        readSessionSnapshot: (id, prices) => { const rows = usage.read(id); return rows && aggregateSessionCostFromMessages(rows, prices); },
+        readSessionSnapshot: (id, prices, onReady) => { const rows = usage.read(id, onReady); return Array.isArray(rows) ? aggregateSessionCostFromMessages(rows, prices) : rows; },
       });
     } };
   }
 
   async function getUiCatalog(options?: { refresh?: boolean }): Promise<DevinUiCatalog> {
-    if (index && !options?.refresh) return index.uiCatalog;
-    const cliModels = await cliLoader.load({ env, refresh: options?.refresh });
-    if (!cliModels) return index?.uiCatalog ?? { models: [], fusion: null, updatedAt: Date.now() };
-    if (!index) return buildDevinCatalogIndex({ acpModels: synthesizeAcpOptionsFromCli(cliModels), cliModels }).uiCatalog;   // before the first session: shown, not kept
+    const cliModels = await cliLoader.load({ env, refresh: options?.refresh });   // cached for a minute
+    if (index && index.cliModels === cliModels) return index.uiCatalog;
+    if (!cliModels && !index) return { models: [], fusion: null, updatedAt: Date.now() };
+    if (!index) return buildDevinCatalogIndex({ acpModels: synthesizeAcpOptionsFromCli(cliModels!), cliModels }).uiCatalog;   // before the first session: shown, not kept
     index = buildDevinCatalogIndex({ acpModels: index.acpModels, acpDefaultModel: index.acpDefaultModel, cliModels });
     return index.uiCatalog;
   }
