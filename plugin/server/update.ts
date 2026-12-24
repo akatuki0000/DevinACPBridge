@@ -3,6 +3,7 @@
 import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { cliArgs, cliToAdopt } from './cli.ts';
 import { findExe, locateDevin, sha256, targets, type Target } from './status.ts';
 
 export const TURNS = 3;
@@ -30,11 +31,15 @@ async function updateTarget(t: Target, d: UpdateDeps): Promise<boolean> {
   const first = !existsSync(t.config);
   let cfg: any; let exe: string | null;
   if (first) {                                                           // written to disk only if the trial below passes
-    const found = (d.locate ?? (() => { const e = locateDevin(env); return e ? { exe: e, args: ['acp'] } : null; }))();
+    const found = (d.locate ?? (() => { const e = locateDevin(d.stateDir, env); return e ? { exe: e, args: cliArgs(null) } : null; }))();
     exe = found?.exe ?? null;
     cfg = { ledgerDir: join(d.stateDir, 'ledger'), policy: 'AUTO', allowFirstPrompt: true, deliveryOwner: 'dab', agent: found };
-  } else { cfg = JSON.parse(readFileSync(t.config, 'utf8')); exe = findExe(cfg.agent?.exe ?? 'devin', env); }
-  if (!exe) { d.log(`${t.id}: Devin の実行ファイルが見つかりません`); return false; }
+  } else { cfg = JSON.parse(readFileSync(t.config, 'utf8')); 
+    const cli = cliToAdopt(cfg.agent?.exe ?? 'devin', d.stateDir, env);
+    if (cli) { cfg.agent = { ...cfg.agent, exe: cli.exe, args: cliArgs(cfg.agent?.args) }; d.log(`${t.id}: ${cli.exe} に切り替えます`); }
+    exe = findExe(cfg.agent?.exe ?? 'devin', env);
+  }
+  if (!exe) { d.log(`${t.id}: Devin CLI が見つかりません。設定 > プラグイン > Devin CLI から取得してください`); return false; }
   if (first) d.log(`${t.id}: 初回セットアップ。${exe} を使います`);
   const sha = await sha256(exe, true);                                  // never from the cache: this value becomes the pin
   await (d.verifySignature ?? verifyDevinSignature)(exe);

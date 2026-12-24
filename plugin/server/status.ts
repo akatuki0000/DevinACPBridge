@@ -2,6 +2,7 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { channelFor, cliExe, cliToAdopt } from './cli.ts';
 import type { TargetStatus } from '../shared/dab.ts';
 
 export type Target = { id: string; config: string; model: string };
@@ -30,24 +31,22 @@ export function findExe(name: string, env: NodeJS.ProcessEnv = process.env): str
   return (env['PATH'] ?? env['Path'] ?? '').split(delimiter).filter(Boolean).map((d) => join(d, file)).find(isFile) ?? null;
 }
 
-/** For first-time setup only: PATH, then the CLI bundled with Devin Desktop. */
-export function locateDevin(env: NodeJS.ProcessEnv = process.env): string | null {
-  const local = env['LOCALAPPDATA'];
-  const bundled = local ? ['Devin Next', 'Devin'].map((app) => join(local, 'Programs', app, 'resources', 'app', 'extensions', 'windsurf', 'devin', 'bin', 'devin.exe')) : [];
-  return findExe('devin', env) ?? bundled.find((p) => existsSync(p)) ?? null;
-}
+/** For first-time setup only: the installed Devin CLI. */
+export const locateDevin = (stateDir: string, env: NodeJS.ProcessEnv = process.env): string | null => cliExe(channelFor(stateDir, env), env);
 
-export async function checkTarget(t: Target, stateDir: string, now = Date.now()): Promise<TargetStatus> {
+export async function checkTarget(t: Target, stateDir: string, now = Date.now(), env: NodeJS.ProcessEnv = process.env): Promise<TargetStatus> {
   const out = (state: TargetStatus['state'], detail: string, expiresAt: number | null = null): TargetStatus => ({ id: t.id, state, detail, expiresAt });
   if (!existsSync(t.config)) return out('not_configured', '設定がありません。セットアップを実行してください');
   try {
     const cfg = JSON.parse(readFileSync(t.config, 'utf8'));
-    const exe = findExe(cfg.agent?.exe ?? 'devin');
+    const name = cfg.agent?.exe ?? 'devin'; const exe = findExe(name, env); const cli = cliToAdopt(name, stateDir, env);
+    if (!exe && cli) return out('update_required', `設定した Devin が見つかりません。${cli.detail}`);
     if (!exe) return out('broken', `Devin の実行ファイルが見つかりません: ${cfg.agent?.exe ?? 'devin'}`);
     const sha = await sha256(exe);
     if (cfg.agent?.sha256 && String(cfg.agent.sha256).toLowerCase() !== sha) return out('update_required', 'Devin が更新されています(ハッシュが固定値と違います)');
     const certFile = join(cfg.ledgerDir ?? stateDir, 'certs.real.json');
     const cert = existsSync(certFile) ? JSON.parse(readFileSync(certFile, 'utf8')).profile_first_prompt : null;
+    if (cli) return out('update_required', cli.detail, cert?.key?.sha === sha ? cert.expiresAt ?? null : null);   // the pinned one keeps working until the new one passed
     if (!cert) return out('update_required', '認定がありません');
     if (!String(cert.state).startsWith('VERIFIED_') || cert.key?.sha !== sha) return out('update_required', '認定が現在の Devin と一致しません');
     if (!(cert.expiresAt > now)) return out('update_required', '認定の期限が切れています', cert.expiresAt ?? null);

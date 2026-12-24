@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import type { PluginServerContext } from '@getpaseo/plugin/server';
+import type { ProviderRegistration } from '@getpaseo/plugin/server/provider';
 import { runAcpProvider, type AcpTransformer } from '@getpaseo/plugin/server/acp';
 
 import { materialize } from './server/materialize.ts';
@@ -12,7 +13,8 @@ import { mainConfig, reviewConfig } from './server/status.ts';
 import { createRevertSupport } from './server/revert.ts';
 import { createDevinFeatures } from './server/devin-features.ts';
 import { createController } from './server/controller.ts';
-import { statusRpc, updateRpc } from './shared/dab.ts';
+import { SWE_CHECK, sweCheckTransformer, withSweCheck } from './server/swe-check.ts';
+import { setChannelRpc, statusRpc, updateRpc } from './shared/dab.ts';
 
 export const DAB_PROVIDER_ID = 'devin-dab';
 const stateDir = () => process.env.DAB_STATE_DIR ?? join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.devin-acp-bridge');
@@ -36,9 +38,10 @@ function messageRevertEnabled(config: string): boolean {
   try { return JSON.parse(readFileSync(config, 'utf8')).allowMessageRevert === true; } catch { return false; }
 }
 
-function agentExe(config: string): string {
-  try { const exe = JSON.parse(readFileSync(config, 'utf8')).agent?.exe; return typeof exe === 'string' && exe ? exe : 'devin'; } catch { return 'devin'; }
-}
+const agentOf = (config: string): any => { try { return JSON.parse(readFileSync(config, 'utf8')).agent ?? {}; } catch { return {}; } };
+/** Paseo keeps the model list per launch command, which stays the same when Devin changes: add the pinned Devin to the key. */
+const withPin = (p: ProviderRegistration, config: string): ProviderRegistration => ({ ...p, getCatalogCacheKey: async (o) => { const k = await p.getCatalogCacheKey?.(o); return k && `${k}:${agentOf(config).sha256 ?? ''}:1`; } });
+const agentExe = (config: string): string => { const { exe } = agentOf(config); return typeof exe === 'string' && exe ? exe : 'devin'; };
 
 export default function contribute(server: PluginServerContext) {
   const state = stateDir();
@@ -57,19 +60,24 @@ export default function contribute(server: PluginServerContext) {
     transformers: [dabTransformer, ...(revert ? [revert.transformer] : []), devin.transformer],
     acpOptions,
   }));
-  server.registerProvider(revert ? revert.wrap(provider) : provider);
+  server.registerProvider(withPin(revert ? revert.wrap(provider) : provider, main));
   if (existsSync(review)) {
-    server.registerProvider(runAcpProvider({
+    const args = agentOf(review).args; const sweCheck = Array.isArray(args) && args[args.indexOf('--model') + 1] === SWE_CHECK;   // then the list holds that one model
+    const reviewer = runAcpProvider({
       id: DAB_REVIEW_PROVIDER_ID,
       label: 'Devin Review (DAB)',
       description: 'Devin review agent (SWE-check) via Devin ACP Bridge (profile delivery)',
       command: ['node', runtime.runTs, '--config', review],
-      transformers: [dabTransformer],
+      transformers: sweCheck ? [dabTransformer, sweCheckTransformer] : [dabTransformer],
       acpOptions,
-    }));
+    });
+    server.registerProvider(withPin(!sweCheck ? reviewer : {
+      ...reviewer, connect: async (r) => { const c = await reviewer.connect(r); return { ...c, send: (input) => c.send(withSweCheck(input)) }; },
+    }, review));
   }
   const controller = createController({ stateDir: state, recertify: runtime.recertify }, server.notifications);
   server.handle(statusRpc, () => controller.status());
+  server.handle(setChannelRpc, async ({ channel }) => { controller.setChannel(channel); return {}; });
   server.handle(updateRpc, () => controller.start());                   // only ever started by the user
   const check = () => { void controller.watch().catch((e) => console.error('devin-dab: check failed:', String((e as Error).message))); };
   const first = setTimeout(check, 5000); const timer = setInterval(check, WATCH_MS);

@@ -6,7 +6,7 @@
   "description": "DAB Gate A mock PoC (no dependencies, synthetic data only)",
   "scripts": {
     "typecheck": "tsc -p .",
-    "test": "node --test tests/dab.test.ts tests/plugin.test.ts tests/review.test.ts tests/bundle.test.ts tests/update.test.ts tests/recertify.test.ts tests/revert.test.ts tests/devin-features.test.ts",
+    "test": "node --test tests/dab.test.ts tests/plugin.test.ts tests/review.test.ts tests/bundle.test.ts tests/update.test.ts tests/cli.test.ts tests/recertify.test.ts tests/revert.test.ts tests/devin-features.test.ts",
     "bundle": "node scripts/gen-bundle.mjs"
   },
   "devDependencies": {

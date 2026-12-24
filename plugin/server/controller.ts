@@ -1,13 +1,17 @@
 // Holds the update run, answers the UI, and raises one notification per newly detected problem.
 import type { PluginNotifications } from '@getpaseo/plugin/server';
 import { checkAll } from './status.ts';
+import { channelFor, cliExe, readChoice, writeChoice } from './cli.ts';
 import { runUpdate, type UpdateDeps } from './update.ts';
-import type { DabStatus } from '../shared/dab.ts';
+import type { Channel, DabStatus } from '../shared/dab.ts';
 
 export function createController(deps: Omit<UpdateDeps, 'log'>, notifications?: PluginNotifications) {
   let running = false; let lastResult: DabStatus['lastResult'] = null; const log: string[] = []; let notified = '';
   const note = (line: string) => { log.push(`${new Date().toLocaleTimeString()} ${line}`); if (log.length > 50) log.shift(); console.log(line); };
-  async function status(): Promise<DabStatus> { return { targets: await checkAll(deps.stateDir), running, lastResult, log: [...log] }; }
+  async function status(): Promise<DabStatus> { const channel = channelFor(deps.stateDir);
+    return { targets: await checkAll(deps.stateDir), running, lastResult, log: [...log], cli: { choice: readChoice(deps.stateDir), channel, exe: cliExe(channel) } };
+  }
+  function setChannel(channel: Channel | null) { if (running) throw new Error('更新が終わってから変更してください'); writeChoice(deps.stateDir, channel); }
   async function watch(): Promise<void> {
     if (running) return;
     const bad = (await checkAll(deps.stateDir)).filter((t) => t.state !== 'ok');
@@ -27,5 +31,5 @@ export function createController(deps: Omit<UpdateDeps, 'log'>, notifications?: 
       .finally(() => { running = false; note(lastResult === 'ok' ? '更新が完了しました' : '更新は完了しませんでした'); });
     return { started: true };
   }
-  return { status, watch, start };
+  return { status, watch, start, setChannel };
 }

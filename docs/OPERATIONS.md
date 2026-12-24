@@ -37,6 +37,8 @@
 | **Paseo の更新**（要件 `>=0.22.0 <0.23.0`） | `paseo provider ls` で available を確認。0.23 以降は `sessionOpen` 契約を再確認してから範囲を更新 |
 | **DAB のコード変更** | `npm run bundle` → `npm run typecheck` → `npm test` → commit / push → `paseo plugin update devin-dab`（差分を確認して取り込む） |
 
+- **Devin CLI の場所**: 「Devin CLI」プラグインの共有状態（`~/.paseo-devin-cli/state.json`）→ 公式の標準位置の順に探す。Desktop 同梱版は探さない。設定中の Devin と違えば「更新が必要」になり、合格するまで設定中の Devin を使い続ける（再起動は不要。開いている会話は前の版のまま）。
+- **版の選択**: 画面で「共通の設定に従う / NEXT / 無印」を選ぶ（`<state>\settings.json`）。NEXT と無印は会話の保存先が別なので、切り替えると以前の会話は再開できない。
 - ワンタッチ更新の試験 session は `<state>\recert-workspace` を作業フォルダにする（そこで `devin ls` すれば一覧できる）。
 - 以前の設定は `dab.json.bak-<日時>` に残る。
 - コマンドで行う場合は `scripts\recertify.mjs`（exe が変わった後は、先に `dab.json` の `sha256` を手で更新する）。

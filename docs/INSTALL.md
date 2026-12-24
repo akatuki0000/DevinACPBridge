@@ -4,7 +4,7 @@
 `<user>` は自分の Windows ユーザー名に読み替える。**本番の Paseo 設定を変更するのは 3・8 のみ**。
 
 ## 0. 前提
-- Paseo 0.22.x（plugin 要件は `>=0.22.0 <0.23.0`）と Devin CLI（`devin.exe`）が導入済み。
+- Paseo 0.22.x（plugin 要件は `>=0.22.0 <0.23.0`）と Devin CLI が導入済み（「Devin CLI」プラグインから取得するか、公式の標準位置に置く）。Devin Desktop 同梱の `devin.exe` は使わない。
 - Paseo daemon の PATH で `node`（22.18 以上）が見つかること（`node -v`。システム PATH に置く）。
 - Node 22.18 以上でこのリポジトリを動かせること（`.ts` を type stripping で実行する）。
 
@@ -33,7 +33,7 @@ URL 末尾の `:plugin` は省略しない。`paseo-plugin.json` はリポジト
 
 ## 4. 初回セットアップ（実 Devin、新規 session のみ）
 サイドバーの「DAB: 未設定」、または Settings の `Devin (DAB)` →「セットアップを実行」。
-`devin.exe`（PATH、次に Devin Desktop 同梱）を探し、署名を確認し、3 turn で役割が届くかを試す。合格した場合だけ `dab.json` と認定を作る。
+「Devin CLI」プラグインが使用中の CLI（無ければ公式の標準位置の最新版。版は画面で NEXT / 無印を選べる）を探し、署名を確認し、3 turn で役割が届くかを試す。合格した場合だけ `dab.json` と認定を作る。
 
 このボタンは `allowFirstPrompt: true` を有効にする（役割指示を最初の依頼文に入れる方式。system-level ではない）。
 同じことをする別の plugin がある場合は実行せず、`fixtures/dab.example.json` を `<state>\dab.json` にコピーして `deliveryOwner` を `"external"` にする（二重注入を避ける）。
@@ -43,7 +43,7 @@ URL 末尾の `:plugin` は省略しない。`paseo-plugin.json` はリポジト
 
 ## 7. （任意）SWE-check Reviewer 用 `devin-dab-review`
 `<state>\review\dab.json` を作ると、同じ plugin が第 2 provider を登録する。
-`agent.args` を `["acp","--agent-type","review","--model","swe-check"]`、`ledgerDir` を `<state>\review\ledger` にする。作成後に reload し、「更新を実行」で認定する。
+`agent.args` を `["acp","--agent-type","review","--model","swe-check"]`、`ledgerDir` を `<state>\review\ledger` にする。モデル一覧は SWE-check の 1 件だけになり、別のモデルで起動した場合はエラーになる。作成後に reload し、「更新を実行」で認定する。
 ```powershell
 paseo plugin reload devin-dab
 ```
