@@ -25,7 +25,7 @@ test('plugin registers the provider(s) on a proxy materialized from the embedded
   const prior = process.env.DAB_STATE_DIR; process.env.DAB_STATE_DIR = state;
   const load = () => { const regs: any[] = [], rpcs: string[] = []; const cleanup = contribute({ registerProvider: (p: any) => regs.push(p), handle: (c: any) => rpcs.push(c.name), notifications: { send: async () => ({ status: 'sent', notificationId: 'n' }) } } as any); cleanup(); return { regs, rpcs }; };
   try {
-    const a = load(); assert.deepEqual(a.regs.map((r) => r.id), [DAB_PROVIDER_ID]); assert.deepEqual(a.rpcs, ['dab.status', 'dab.update']);
+    const a = load(); assert.deepEqual(a.regs.map((r) => r.id), [DAB_PROVIDER_ID]); assert.deepEqual(a.rpcs, ['devin.catalog', 'dab.status', 'dab.update']);
     mkdirSync(join(state, 'review'), { recursive: true }); writeFileSync(join(state, 'review', 'dab.json'), '{}');
     assert.deepEqual(load().regs.map((r) => r.id), [DAB_PROVIDER_ID, DAB_REVIEW_PROVIDER_ID]);
     assert.ok(existsSync(join(state, 'runtime')));

@@ -10,8 +10,10 @@ import { runAcpProvider, type AcpTransformer } from '@getpaseo/plugin/server/acp
 import { materialize } from './server/materialize.ts';
 import { mainConfig, reviewConfig } from './server/status.ts';
 import { createRevertSupport } from './server/revert.ts';
+import { createDevinFeatures } from './server/devin-features.ts';
 import { createController } from './server/controller.ts';
 import { statusRpc, updateRpc } from './shared/dab.ts';
+import { devinCatalogRpc } from './shared/devin-catalog.ts';
 
 export const DAB_PROVIDER_ID = 'devin-dab';
 const stateDir = () => process.env.DAB_STATE_DIR ?? join(process.env.USERPROFILE ?? process.env.HOME ?? '.', '.devin-acp-bridge');
@@ -35,6 +37,10 @@ function messageRevertEnabled(config: string): boolean {
   try { return JSON.parse(readFileSync(config, 'utf8')).allowMessageRevert === true; } catch { return false; }
 }
 
+function agentExe(config: string): string {
+  try { const exe = JSON.parse(readFileSync(config, 'utf8')).agent?.exe; return typeof exe === 'string' && exe ? exe : 'devin'; } catch { return 'devin'; }
+}
+
 export default function contribute(server: PluginServerContext) {
   const state = stateDir();
   const runtime = materialize(state);
@@ -42,15 +48,16 @@ export default function contribute(server: PluginServerContext) {
   const main = mainConfig(state);
   const configArgs: string[] = [process.env.DAB_CONFIG ? '--config' : '--config-if-exists', main];   // first-time setup creates the file after this point
   const review = reviewConfig(state);
-  const revert = messageRevertEnabled(main) ? createRevertSupport() : null;   // without the option the provider is exactly Paseo's own ACP adapter
-  const provider = runAcpProvider({
+  const revert = messageRevertEnabled(main) ? createRevertSupport() : null;   // without the option Paseo's own handling of rewind stays in place
+  const devin = createDevinFeatures(() => agentExe(main));               // model families, Speed, Fusion, cost
+  const provider = devin.wrap(runAcpProvider({
     id: DAB_PROVIDER_ID,
     label: 'Devin (DAB)',
     description: 'Devin CLI via Devin ACP Bridge (profile delivery)',
     command: ['node', runtime.runTs, ...configArgs],   // the agent (agent.exe in dab.json, default `devin`) is resolved and hash-checked by the proxy
-    transformers: revert ? [dabTransformer, revert.transformer] : [dabTransformer],
+    transformers: [dabTransformer, ...(revert ? [revert.transformer] : []), devin.transformer],
     acpOptions,
-  });
+  }));
   server.registerProvider(revert ? revert.wrap(provider) : provider);
   if (existsSync(review)) {
     server.registerProvider(runAcpProvider({
@@ -63,6 +70,7 @@ export default function contribute(server: PluginServerContext) {
     }));
   }
   const controller = createController({ stateDir: state, recertify: runtime.recertify }, server.notifications);
+  server.handle(devinCatalogRpc, ({ refresh }) => devin.getUiCatalog({ refresh }));
   server.handle(statusRpc, () => controller.status());
   server.handle(updateRpc, () => controller.start());                   // only ever started by the user
   const check = () => { void controller.watch().catch((e) => console.error('devin-dab: check failed:', String((e as Error).message))); };

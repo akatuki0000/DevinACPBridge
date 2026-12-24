@@ -62,3 +62,10 @@ paseo provider ls
 ```
 Windows 版 Paseo Desktop では Git URL を最後に置く（詳細は [導入手順](INSTALL.md)）。
 戻す場合は `paseo plugin remove devin-dab` の後、`paseo plugin install "$env:USERPROFILE\.devin-acp-bridge\plugin"`（旧 staging フォルダは残しておく）。
+
+## モデル選択・Speed・Fusion・料金（2026-12-24 追加）
+- `devin-dab` の入力欄に、モデル選択ボタンを追加した。FREE のモデルを先頭にまとめ、有料は 100 万トークンあたりの「入力/出力」の単価を出す。「FREE のみ」で絞り込める。
+- Paseo 標準の一覧にも `· FREE` と単価を出す。FREE は標準速度の料金。Speed を上げると有料になるため、選択中は FREE を外して `有料の速度` と出す。`… Priority` は別の有料モデル。
+- 会話と turn ごとの料金・トークン数は、Devin の記録（`%APPDATA%\devin\cli-next\sessions.db` など）を読み取り専用で集計する。読むのはトークン数とモデル名だけで、本文は読み出さない。単価が不明なモデルの料金は出さない。金額は一覧の単価からの計算値で、請求額そのものではない。
+- 役割を設定していない agent も `devin-dab` で使える。依頼文には何も足さず、巻き戻しも使える（実測）。
+- 元のコードは paseo-plugin-devin v0.2.2（MIT）。`plugin/THIRD_PARTY_NOTICES.md` を参照。`devin-dab-review` は対象外。
