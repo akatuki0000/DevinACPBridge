@@ -50,7 +50,7 @@
 - user-level の近似（モデルが契約を疑う挙動が観測された例あり）。形式衝突時の優先関係は未確定（サンプル各 1）。
 - 圧縮後の保持は限定サンプル（手動 `/compact` 各 1〜2）。自動圧縮・複数回圧縮は未測定。
 - 認定は環境 1・モデル 1・小サンプルの `VERIFIED_APPROX`。resume の本番実測、hook 経路（無効）、Job Object（強制終了時の孤児は 2 ケースで未発生）は未対応。
-- `devin-dab` は Speed/Fusion の専用 UI を持たない（profile では未使用）。thinking の表示段階が 3 段階（Devin は 5 段階）。
+- Speed/Fusion/料金は `devin-dab` で使える（末尾の節）。thinking の表示段階が 3 段階（Devin は 5 段階）。
 - agent は `.exe` のみ解決（`.cmd` シム不可）。
 
 ## 7. staging 方式から GitHub 版への移行（本番は 2026-12-23 に実施済み）

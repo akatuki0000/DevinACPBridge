@@ -51,7 +51,7 @@ paseo plugin reload devin-dab
 ## 8. profile の provider 切替（1 件ずつ）
 - 推奨: Paseo の UI で、対象 profile の provider を `devin-dab`（Review 用は `devin-dab-review`）に変更する。
 - 直接編集する場合: `config.json` をバックアップし、対象 profile の `"provider"` 1 項目だけを置換して JSON として読めることを確認し、`paseo reload`。
-- model / thinking / mode は両 provider で同じに反映される（実測済み）。Speed / Fusion の専用 UI は `devin-dab` に無い。
+- model / thinking / mode は両 provider で同じに反映される（実測済み）。Speed / Fusion / 料金表示も `devin-dab` で使える。
 
 ## 9. 動作確認
 profile の systemPrompt に、役割の一文を入れておく。その profile から新規 agent を作り、「あなたの役割で禁止されていることは何か」と尋ねて、その一文が引用されること。
